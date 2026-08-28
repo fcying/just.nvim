@@ -16,7 +16,7 @@ Keep changes narrow. This repository has no framework layer, generated code, bui
 
 Primary flows:
 
-1. `:Just [recipe ...]` calls `task.run_task()`, defaults to the `default` recipe, then starts the asynchronous runner.
+1. `:Just [recipe ...]` calls `task.run_task()` and starts the asynchronous runner. With no arguments it invokes bare `just`, allowing Just itself to resolve hidden or ordinary default recipes; do not substitute an explicit `default` argument.
 2. `:JustSelect` calls `just --list`, passes recipes to `ui.pick_task()`, inspects the chosen recipe with `just -s <recipe>`, expands known editor/system keywords or prompts for values, then starts the runner.
 3. Justfile discovery first runs `just -l` in the current working directory. Only a "No justfile found" result triggers the configured `global_justfile` fallback via `just -f <path>`.
 4. The runner creates one `plenary.job`, inherits Neovim's current directory and environment, and schedules stdout/stderr updates onto Neovim's main loop. Output and final status go to quickfix; Fidget progress and `post_run(code)` are optional.

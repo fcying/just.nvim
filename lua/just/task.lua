@@ -336,11 +336,7 @@ function M.run_task(args)
     if args.bang then
         M.stop_current_task()
     end
-    if #args.fargs == 0 then
-        task_async_runner({ "default" })
-    else
-        task_async_runner(args.fargs)
-    end
+    task_async_runner(args.fargs)
 end
 
 ---@param opts? { path?: string }
