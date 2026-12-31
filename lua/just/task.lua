@@ -35,7 +35,16 @@ function M.setup()
     end
 end
 
+local function cancel_ui()
+    local ctx = pending_ui
+    pending_ui = nil
+    if ctx and ctx.process and not ctx.process:is_closing() then
+        ctx.process:kill(9)
+    end
+end
+
 local function context()
+    cancel_ui()
     local ctx = {
         cwd = vim.fn.getcwd(),
         buf = vim.api.nvim_get_current_buf(),
@@ -54,6 +63,7 @@ end
 
 local function ui_request(ctx, callback)
     return function(result, err)
+        ctx.process = nil
         if not current(ctx) then return end
         if not result then
             util.err(err)
@@ -107,7 +117,7 @@ local function read_recipes(ctx, callback, invocation)
         return
     end
     if not current(ctx) then return end
-    justfile.read(ctx.cwd, ui_request(ctx, callback), nil, invocation)
+    ctx.process = justfile.read(ctx.cwd, ui_request(ctx, callback), nil, invocation)
 end
 
 local function open_recipe(item)
@@ -137,7 +147,7 @@ function M.edit_justfile(opts)
         end)
         return
     end
-    justfile.edit(ctx.cwd, ui_request(ctx, function(path)
+    ctx.process = justfile.edit(ctx.cwd, ui_request(ctx, function(path)
         vim.cmd("edit " .. vim.fn.fnameescape(path))
     end))
 end
@@ -255,6 +265,11 @@ local function task_async_runner(request)
     local worker = { label = task_args, args = args, invocation = invocation, start_time = vim.loop.hrtime() }
     local entry = { args = args, label = task_args, values = request.values, status = "Running", invocation = invocation }
     local qf_id
+    local origin = {
+        tab = vim.api.nvim_get_current_tabpage(),
+        win = vim.api.nvim_get_current_win(),
+        buf = vim.api.nvim_get_current_buf(),
+    }
     local workdir = request.workdir
     local seed = true
     local refresh = false
@@ -345,7 +360,7 @@ local function task_async_runner(request)
             handle.message = elapsed_str
             handle:finish()
         end
-        quickfix.finish(qf_id, status, elapsed_str, refresh)
+        quickfix.finish(qf_id, status, elapsed_str, refresh, origin)
         if config.post_run then
             local ok, err = pcall(config.post_run, code)
             if not ok then util.err(err) end
@@ -505,6 +520,7 @@ function M.run_task(request)
     end
     local available = check_just()
     if not available then return end
+    cancel_ui()
     if async_worker and request.bang then
         stop_worker(function() task_async_runner(request) end)
     else

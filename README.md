@@ -70,6 +70,8 @@ When `save_before_run` is `"current"`, the picker updates a modified justfile be
 
 Each run has its own quickfix list. Use `:colder` to see previous output. Move the quickfix cursor up to pause scrolling and press `G` to resume. Failed runs include the exit code.
 
+An open quickfix window keeps its height. Finishing a task does not open or close quickfix in another tab. Automatic error jumps only happen if the original window and buffer are still active.
+
 `:JustOutput` also works when task history is disabled. Only quickfix IDs are retained, not copies of the logs. Once Neovim evicts a list, its output cannot be reopened. Set `strip_ansi = false` to keep raw color codes and terminal hyperlinks.
 
 History is kept in memory per working directory. Repeating a command with the same arguments moves it to the top instead of creating a duplicate. Arguments appear in history and quickfix; avoid passing secrets. `remember_args` uses the most recent run of that recipe if it was started from picker answers. Editor keywords are expanded afresh in `:JustSelect`.
@@ -80,7 +82,7 @@ Just searches from Neovim's working directory. By default, a missing justfile is
 
 With Just 1.60+, set `global_justfile = "~/.justfile"` to enable `--global-fallback-justfile` for execution, completion, `:JustSelect` and `:JustEdit`. An explicit `--global-fallback-justfile` overrides this setting for that invocation. Project recipes take priority. A missing recipe in an existing project does not trigger fallback unless the project enables `set fallback`.
 
-Recipe selection and editing run asynchronously. Completion is synchronous. Both the picker and completion need `just --dump --dump-format json` and Neovim 0.10+. `:JustEdit` uses `just --edit` with an external `echo` executable to locate even a broken justfile. Without `echo`, editing requires valid JSON metadata with a `source` field.
+Recipe selection and editing run asynchronously. Starting a new task cancels outstanding picker or edit requests. Synchronous Tab completion skips suggestions if Just takes longer than 350 ms. Both the picker and completion need `just --dump --dump-format json` and Neovim 0.10+. `:JustEdit` uses `just --edit` with an external `echo` executable to locate even a broken justfile. Without `echo`, editing requires valid JSON metadata with a `source` field.
 
 `:JustEdit name` follows literal `import` and `import?` paths relative to their source files, including nested imports and modules. Computed or expanded import paths and globs are not resolved.
 

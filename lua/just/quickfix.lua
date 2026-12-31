@@ -2,9 +2,20 @@ local M = {}
 local config = require("just.config").config
 local util = require("just.util")
 
-local function open()
+local function open(task_id)
+    if vim.fn.getqflist({ winid = 0 }).winid ~= 0 then return end
     local win = vim.api.nvim_get_current_win()
-    vim.cmd(config.qf_height .. "copen")
+    local ok, err = pcall(vim.cmd, config.qf_height .. "copen")
+    if not ok then
+        local message = "Cannot open quickfix: " .. err
+        if task_id and err:find("E36:", 1, true) then
+            -- Repeated automatic splits must not block a restart at a hit-enter prompt.
+            vim.fn.setqflist({}, "a", { id = task_id, items = { { text = message } } })
+        else
+            util.warn(message)
+        end
+        return
+    end
     vim.api.nvim_set_current_win(win)
 end
 
@@ -18,7 +29,9 @@ function M.show(id)
         util.warn("This task's output is no longer in quickfix history")
         return
     end
-    vim.cmd("silent " .. list.nr .. "chistory")
+    if vim.fn.getqflist({ id = 0 }).id ~= id then
+        vim.cmd("silent " .. list.nr .. "chistory")
+    end
     open()
 end
 
@@ -30,7 +43,7 @@ function M.start(label, cwd)
         items = { { text = "[Just] " .. label }, { text = "[Cwd] " .. cwd } },
     })
     local id = vim.fn.getqflist({ id = 0 }).id
-    if config.open_qf_on_start then open() end
+    if config.open_qf_on_start then open(id) end
     if config.qf_auto_scroll then vim.cmd("cbottom") end
     return id
 end
@@ -75,10 +88,10 @@ function M.output(id, lines, dir, efm, seed)
     return true
 end
 
-function M.finish(id, status, message, refresh)
+function M.finish(id, status, message, refresh, origin)
     append(id, { items = { { text = "[Just] " .. message } } })
     local list = vim.fn.getqflist({ id = 0, nr = 0, winid = 0 })
-    if list.id ~= id then return end
+    if list.id ~= id or vim.api.nvim_get_current_tabpage() ~= origin.tab then return end
     if refresh and list.winid ~= 0 then
         -- Incremental rendering skips previous rows changed by %C and %Z.
         vim.api.nvim_win_call(list.winid, function()
@@ -89,8 +102,9 @@ function M.finish(id, status, message, refresh)
     end
     if status == "Finished" and config.close_qf_on_success then vim.cmd("cclose") end
     if status ~= "Failed" then return end
-    if config.open_qf_on_error and not config.open_qf_on_start then open() end
-    if config.jump_to_error then
+    if config.open_qf_on_error and not config.open_qf_on_start then open(id) end
+    if config.jump_to_error and vim.api.nvim_get_current_win() == origin.win
+        and vim.api.nvim_get_current_buf() == origin.buf then
         for i, item in ipairs(vim.fn.getqflist()) do
             if item.valid == 1 and item.type ~= "I" then
                 local ok, err = pcall(vim.cmd, i .. "cc")

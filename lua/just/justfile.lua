@@ -42,14 +42,18 @@ local function decode(result)
     return data
 end
 
--- Completion must return immediately to Neovim's command-line callback.
+-- Command-line completion is synchronous. A slow justfile must not trap Tab.
+local completion_timeout_ms = 350
 function M.read(cwd, callback, timeout, invocation)
     local cmd = command({}, invocation)
     if invocation and invocation.sources then vim.list_extend(cmd, invocation.sources) end
     vim.list_extend(cmd, { "--dump", "--dump-format", "json" })
     local opts = { cwd = cwd, text = true, timeout = timeout }
     if not callback then
-        return decode(vim.system(cmd, opts):wait())
+        local result = vim.system(cmd, opts):wait(completion_timeout_ms)
+        -- Neovim 0.10 may return nil if cleanup outlasts the second wait.
+        if not result then return end
+        return decode(result)
     end
     return spawn(cmd, opts, function(result)
         callback(decode(result))
