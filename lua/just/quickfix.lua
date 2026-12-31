@@ -4,6 +4,8 @@ local util = require("just.util")
 
 local function open(task_id)
     if vim.fn.getqflist({ winid = 0 }).winid ~= 0 then return end
+    -- :copen leaves Visual and Select mode even if we restore the original window.
+    if task_id and vim.api.nvim_get_mode().mode:find("^[vV\22sS\19]") then return end
     local win = vim.api.nvim_get_current_win()
     local ok, err = pcall(vim.cmd, config.qf_height .. "copen")
     if not ok then
@@ -90,6 +92,18 @@ function M.output(id, lines, dir, efm, seed)
     return true
 end
 
+local function error_index()
+    local fallback
+    for i, item in ipairs(vim.fn.getqflist()) do
+        if item.valid == 1 and item.bufnr > 0 then
+            local kind = item.type:upper()
+            if kind == "E" then return i end
+            if not fallback and kind ~= "I" then fallback = i end
+        end
+    end
+    return fallback
+end
+
 function M.finish(id, status, message, refresh, origin)
     append(id, { items = { { text = "[Just] " .. message } } })
     local list = vim.fn.getqflist({ id = 0, nr = 0, winid = 0 })
@@ -102,18 +116,21 @@ function M.finish(id, status, message, refresh, origin)
             vim.fn.winrestview(view)
         end)
     end
-    if status == "Finished" and config.close_qf_on_success then vim.cmd("cclose") end
+    if status == "Finished" and config.close_qf_on_success and list.winid ~= 0
+        and list.winid ~= vim.api.nvim_get_current_win() then
+        vim.cmd("cclose")
+    end
     if status ~= "Failed" then return end
+    -- Never redirect an in-progress edit, selection or command to another file.
+    local can_jump = config.jump_to_error and vim.api.nvim_get_mode().mode == "n"
+        and vim.api.nvim_get_current_win() == origin.win and vim.api.nvim_get_current_buf() == origin.buf
+        and vim.api.nvim_buf_get_name(0) == origin.path
     if config.open_qf_on_error and not config.open_qf_on_start then open(id) end
-    if config.jump_to_error and vim.api.nvim_get_current_win() == origin.win
-        and vim.api.nvim_get_current_buf() == origin.buf and vim.api.nvim_buf_get_name(0) == origin.path then
-        for i, item in ipairs(vim.fn.getqflist()) do
-            if item.valid == 1 and item.type ~= "I" then
-                local ok, err = pcall(vim.cmd, i .. "cc")
-                if not ok then util.warn(err) end
-                break
-            end
-        end
+    if not can_jump then return end
+    local index = error_index()
+    if index then
+        local ok, err = pcall(vim.cmd, index .. "cc")
+        if not ok then util.warn(err) end
     end
 end
 

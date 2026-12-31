@@ -77,6 +77,8 @@ local function test()
         [[    @printf '[%s]\n' "$@"]],
         "preview:",
         "    @touch preview-ran",
+        "warn_first:",
+        "    @echo 'src.c:2:1: W: warning'; echo 'src.c:4:1: E: error'; exit 1",
         "import 'more tasks.just'",
     }, project .. "/justfile")
     fn.writefile({
@@ -89,7 +91,7 @@ local function test()
     fn.writefile({ "# Nested", "@nested:", "    echo nested" }, project .. "/sub/imported.just")
     fn.writefile({ "alternate:", "    @echo alternate" }, project .. "/other file.just")
     fn.writefile({ "sample" }, project .. "/sub/example.txt")
-    fn.writefile({}, project .. "/src.c")
+    fn.writefile({ "// start", "// warning", "", "// error" }, project .. "/src.c")
     api.nvim_set_current_dir(project .. "/sub")
     setup(10)
     eq({ "ok" }, fn.getcompletion("Just o", "cmdline"))
@@ -176,6 +178,26 @@ local function test()
     local function variadic_index() return { words = { recipe = { parameters = params } } } end
     eq({ "release" }, args.complete(variadic_index, "r", "Just words debug r", #"Just words debug r"))
 
+    vim.cmd("enew")
+    local qf_config = require("just.config").config
+    qf_config.jump_to_error = true
+    vim.o.errorformat = "%f:%l:%c: %t: %m"
+    run("Just warn_first", 1)
+    eq(project .. "/src.c", api.nvim_buf_get_name(0))
+    eq(4, fn.line("."))
+    qf_config.open_qf_on_error = true
+    vim.cmd("normal! gg0v2l")
+    run("Just warn_first", 1)
+    eq("v", fn.mode())
+    eq(3, fn.col("."))
+    eq(0, fn.getqflist({ winid = 0 }).winid)
+    vim.cmd("normal! \27")
+    vim.cmd("JustOutput")
+    assert(fn.getqflist({ winid = 0 }).winid ~= 0, "missing failed task output")
+    vim.cmd("cclose")
+    qf_config.open_qf_on_error = false
+    qf_config.jump_to_error = false
+    vim.o.errorformat = original_efm
     vim.cmd("enew")
     local file_param = { { name = "FILEPATH" } }
     local old_file = { FILEPATH = "previous.c" }

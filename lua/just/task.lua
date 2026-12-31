@@ -507,6 +507,10 @@ local function stop_worker(restart, force)
         util.warn("No running task to stop.")
         return
     end
+    if worker.stopped and not restart and not force and not worker.restart and not worker.job.is_shutdown then
+        util.warn("Stop already requested. Use :JustStop! if the task does not exit.")
+        return
+    end
     if not worker.stopped or force then
         local signal = "sigterm"
         if force then signal = "sigkill" end

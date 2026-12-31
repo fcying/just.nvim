@@ -25,11 +25,11 @@ require("just").setup({
     message_limit = 32,                 -- max length of fidget progress message
     open_qf_on_error = false,           -- open quickfix when task fail
     open_qf_on_start = true,            -- open quickfix when task start
-    close_qf_on_success = false,        -- close quickfix when task success
+    close_qf_on_success = false,        -- close quickfix on success unless focused
     qf_height = 10,                     -- height when opening quickfix
     strip_ansi = true,                  -- strip ANSI formatting before quickfix and progress display
     qf_auto_scroll = true,              -- follow output while at the bottom
-    jump_to_error = false,              -- jump to the first valid diagnostic on failure
+    jump_to_error = false,              -- prefer the first error in Normal mode
     save_before_run = "none",           -- "none", "current" (normal file) or "all" (:wall)
     history_limit = 20,                 -- per directory; 0 clears and disables task history
     recent_first = true,                -- sort recently run recipes first
@@ -70,7 +70,9 @@ When `save_before_run` is `"current"`, the picker updates a modified justfile be
 
 Each run has its own quickfix list. Use `:colder` to see previous output. Move the quickfix cursor up to pause scrolling and press `G` to resume. Failed runs include the exit code.
 
-An open quickfix window keeps its height. Finishing a task does not open or close quickfix in another tab. Automatic error jumps only happen if the original window and buffer are still active. If you switch windows or buffers while a replacement waits for the old process to stop, it runs without opening quickfix or jumping to an error. Use `:JustOutput` to see the result.
+An open quickfix window keeps its height and stays open on success while focused. Quickfix does not open automatically during a Visual or Select selection. Finishing a task does not open or close quickfix in another tab.
+
+Automatic jumps only happen in Normal mode with the original window and buffer active. They prefer the first file diagnostic marked as an error, otherwise the first non-informational file diagnostic. If you switch windows or buffers while a replacement waits for the old process to stop, it runs without opening quickfix or jumping to an error. Use `:JustOutput` to see the result.
 
 `:JustOutput` also works when task history is disabled. Only quickfix IDs are retained, not copies of the logs. Once Neovim evicts a list, its output cannot be reopened. Set `strip_ansi = false` to keep raw color codes and terminal hyperlinks.
 
