@@ -302,7 +302,7 @@ local function task_async_runner(request)
     local function flush()
         if async_worker ~= worker or #pending == 0 or worker.lookup then return end
         local lines = pending
-        local appended = quickfix.output(qf_id, lines, workdir, efm, seed)
+        local appended, format = quickfix.output(qf_id, lines, workdir, efm, seed)
         if not appended then
             -- Preserve ordering while we resolve the first file diagnostic.
             worker.lookup = justfile.read(cwd, function(data)
@@ -318,7 +318,8 @@ local function task_async_runner(request)
             end, 1000, invocation)
             return
         end
-        if not seed and efm:find("%%[+-]?[CZ]") then refresh = true end
+        efm = format
+        if efm and not seed and efm:find("%%[+-]?[CZ]") then refresh = true end
         if workdir then seed = false end
         pending = {}
         if handle then

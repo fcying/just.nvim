@@ -53,17 +53,34 @@ function M.start(label, cwd, origin)
 end
 
 local function append(id, update)
+    local list = vim.fn.getqflist({ id = 0, winid = 0, size = 0 })
     local follow = false
-    if config.qf_auto_scroll then
-        local qf = vim.fn.getqflist({ id = 0, winid = 0 })
-        if qf.id == id and qf.winid ~= 0 then
-            local buf = vim.api.nvim_win_get_buf(qf.winid)
-            local line = vim.api.nvim_win_get_cursor(qf.winid)[1]
-            follow = line == vim.api.nvim_buf_line_count(buf)
-        end
+    if config.qf_auto_scroll and list.id == id and list.winid ~= 0 then
+        local buf = vim.api.nvim_win_get_buf(list.winid)
+        local line = vim.api.nvim_win_get_cursor(list.winid)[1]
+        follow = line == vim.api.nvim_buf_line_count(buf)
     end
     update.id = id
-    vim.fn.setqflist({}, "a", update)
+    if update.lines then
+        if list.id ~= id then
+            list = vim.fn.getqflist({ id = id, size = 0 })
+            if list.id ~= id then return end
+        end
+        local ok, result = pcall(vim.fn.setqflist, {}, "a", update)
+        if not ok or result ~= 0 then
+            -- A late format error (e.g. %D without a directory) can leave part
+            -- of this batch in the list. Keep only earlier batches before replay.
+            local saved = vim.fn.getqflist({ id = id, items = 0, idx = 0 })
+            if #saved.items > list.size then
+                for i = #saved.items, list.size + 1, -1 do saved.items[i] = nil end
+                saved.idx = math.min(saved.idx, list.size)
+                vim.fn.setqflist({}, "r", saved)
+            end
+            return tostring(result)
+        end
+    else
+        vim.fn.setqflist({}, "a", update)
+    end
     if follow then vim.cmd("cbottom") end
 end
 
@@ -73,7 +90,9 @@ local function needs_directory(lines, efm)
     if not efm:find("%f", 1, true) then return false end
     if efm:find("%%[or]") or efm:find("%%[+-]?[OPQ]") then return true end
     local probe = efm:gsub("%%[+-]?[DXCZ]", "%%G"):gsub("%%f", "%%o")
-    local parsed = vim.fn.getqflist({ lines = lines, efm = probe })
+    local ok, parsed = pcall(vim.fn.getqflist, { lines = lines, efm = probe })
+    -- A rejected probe does not imply that the original format is invalid.
+    if not ok then return true end
     for _, item in ipairs(parsed.items) do
         if item.valid == 1 or (item.module and item.module ~= "") then return true end
     end
@@ -81,15 +100,27 @@ local function needs_directory(lines, efm)
 end
 
 function M.output(id, lines, dir, efm, seed)
-    if not dir and needs_directory(lines, efm) then return false end
-    -- Feed the real list, not a fresh parser per batch. This keeps multiline
-    -- diagnostics and make's directory stack intact across reads.
-    if seed and dir and dir ~= vim.fn.getcwd() then
-        table.insert(lines, 1, "[Workdir] " .. dir)
-        efm = "%D[Workdir] %f," .. efm
+    local err
+    if efm then
+        if not dir and needs_directory(lines, efm) then return false end
+        -- Keep multiline diagnostics and make's directory stack across reads.
+        local format = efm
+        if seed and dir and dir ~= vim.fn.getcwd() then
+            table.insert(lines, 1, "[Workdir] " .. dir)
+            format = "%D[Workdir] %f," .. efm
+        end
+        err = append(id, { lines = lines, efm = format })
+        if not err then return true, efm end
     end
-    append(id, { lines = lines, efm = efm })
-    return true
+
+    -- Report the parser failure once, then bypass errorformat for this run only.
+    local items = {}
+    if err then
+        table.insert(items, { text = "[Just] Cannot parse output with errorformat: " .. err })
+    end
+    for _, line in ipairs(lines) do table.insert(items, { text = line }) end
+    append(id, { items = items })
+    return true, nil
 end
 
 local function error_index()

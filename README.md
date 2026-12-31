@@ -70,6 +70,8 @@ When `save_before_run` is `"current"`, the picker updates a modified justfile be
 
 Each run has its own quickfix list. Use `:colder` to see previous output. Move the quickfix cursor up to pause scrolling and press `G` to resume. Failed runs include the exit code.
 
+If Neovim rejects `errorformat`, the task list shows the error once and keeps the remaining output as text. The next run uses the current `errorformat` again.
+
 An open quickfix window keeps its height and stays open on success while focused. Quickfix does not open automatically during a Visual or Select selection. Finishing a task does not open or close quickfix in another tab.
 
 Automatic jumps only happen in Normal mode with the original window and buffer active. They prefer the first file diagnostic marked as an error, otherwise the first non-informational file diagnostic. If you switch windows or buffers while a replacement waits for the old process to stop, it runs without opening quickfix or jumping to an error. Use `:JustOutput` to see the result.

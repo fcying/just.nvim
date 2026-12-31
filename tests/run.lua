@@ -143,6 +143,31 @@ local function test()
     output("hello Ada Lovelace there")
 
     local original_efm = vim.o.errorformat
+    -- A malformed compiler format must not prevent job completion or consume later output.
+    vim.o.errorformat = "%f:%f:%m"
+    run("Just trace", 0)
+    output("src.c:9: error: first")
+    output("  detail: second")
+    output("  end: third")
+    local warnings = vim.tbl_filter(function(item)
+        return item.text:find("Cannot parse output with errorformat", 1, true) ~= nil
+    end, fn.getqflist())
+    eq(1, #warnings)
+    run("Just fail", 1)
+    output("src.c:7:3: broken")
+    -- A directory marker with no %f fails after the first row has been parsed.
+    local quickfix = require("just.quickfix")
+    local list = fn.getqflist({ id = 0, size = 0 })
+    local lines = { "before", "enter", "after" }
+    local appended, format = quickfix.output(list.id, lines, fn.getcwd(), "%Denter,%m", false)
+    eq(true, appended)
+    eq(nil, format)
+    local rows = fn.getqflist()
+    eq(list.size + 4, #rows)
+    eq("before", rows[list.size + 2].text)
+    eq("enter", rows[list.size + 3].text)
+    eq("after", rows[list.size + 4].text)
+    output("src.c:7:3: broken")
     vim.o.errorformat = "%E%f:%l: error: %m,%C  detail: %m,%Z  end: %m"
     vim.cmd("copen | wincmd p")
     run("Just trace", 0)
