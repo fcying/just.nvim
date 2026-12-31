@@ -9,7 +9,10 @@ local keyword_map = {
 }
 
 local function keyword(name)
-    if keyword_map[name] then return vim.fn.expand(keyword_map[name]) end
+    if keyword_map[name] then
+        if vim.bo.buftype ~= "" or vim.api.nvim_buf_get_name(0) == "" then return end
+        return vim.fn.expand(keyword_map[name])
+    end
     if name == "CWD" then return vim.fn.getcwd() end
     if name == "TIME" then return os.date("%H:%M:%S") end
     if name == "DATE" then return os.date("%d/%m/%Y") end
@@ -218,6 +221,8 @@ function M.collect(name, parameters, previous, done, action)
         end
         local prompt = ("Just: %s [%d/%d] %s"):format(name, index, #parameters, option or param.name)
         local remembered = previous[param.name]
+        -- A missing file keyword must not silently target a previous file.
+        if keyword_map[param.name] and action ~= "edit" then remembered = nil end
         local pattern = pattern_for(param)
         if param.help then prompt = prompt .. " (" .. param.help .. ")" end
         if option and flag(param) then

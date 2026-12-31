@@ -176,9 +176,24 @@ local function test()
     local function variadic_index() return { words = { recipe = { parameters = params } } } end
     eq({ "release" }, args.complete(variadic_index, "r", "Just words debug r", #"Just words debug r"))
 
+    vim.cmd("enew")
+    local file_param = { { name = "FILEPATH" } }
+    local old_file = { FILEPATH = "previous.c" }
+    fn.feedkeys("new.c\r", "nt")
+    args.collect("run", file_param, old_file, function(argv) collected = argv end)
+    eq({ "run", "new.c" }, collected)
+    fn.feedkeys("\r", "nt")
+    args.collect("run", file_param, old_file, function(argv) collected = argv end, "edit")
+    eq({ "run", "previous.c" }, collected)
+
     edit("greet", "/justfile", 4)
     edit("tools::build", "/tools.just", 2)
     edit("ok", "/justfile", 4)
+    api.nvim_buf_set_lines(0, 0, 0, false, { "# unsaved change" })
+    edit("greet", "/justfile", 5)
+    eq(true, vim.bo.modified)
+    eq("# unsaved change", api.nvim_buf_get_lines(0, 0, 1, false)[1])
+    vim.cmd("silent edit!")
     edit("nested", "/sub/imported.just", 2)
     edit("tools::nested", "/sub/imported.just", 2)
     run("Just --set greet hello ok again", 0)

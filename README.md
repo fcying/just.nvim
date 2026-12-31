@@ -124,6 +124,7 @@ return ""
 - `file`, `filename`, `filepath` and `path` offer file completion; `dir` and `directory` offer directory completion. Use Tab in `:Just` or a completion-aware input UI. Completion starts in Neovim's working directory.
 - In `*args` and `+args` prompts only, spaces separate arguments. Use single or double quotes, or escape a space with `\`. For example, `-v --filter "hello world"` passes three arguments. `""` passes one empty argument. A blank `*args` prompt omits the arguments; `+args` requires a value. No shell expansion is performed by the picker.
 - Parameters named `FILEPATH`, `FILENAME`, `FILEDIR`, `FILEEXT`, `FILENOEXT`, `RELPATH`, `RELDIR`, `CWD`, `TIME`, `DATE`, `USDATE`, `USERNAME`, `OS` or `PCNAME` expand automatically.
+- File keywords use the current named file buffer. In unnamed or special buffers the picker asks for a value instead of reusing the previous file. Replaying or editing history still uses the original arguments.
 
 
 

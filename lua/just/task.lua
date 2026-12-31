@@ -120,15 +120,32 @@ local function read_recipes(ctx, callback, invocation)
     ctx.process = justfile.read(ctx.cwd, ui_request(ctx, callback), nil, invocation)
 end
 
+local function edit_file(path, line)
+    -- Re-editing the active file can discard its view or fail on unsaved changes.
+    if vim.api.nvim_buf_get_name(0) ~= vim.fn.fnamemodify(path, ":p") then
+        local ok, err = pcall(vim.cmd, "edit " .. vim.fn.fnameescape(path))
+        if not ok then
+            if err:find("E37:", 1, true) then
+                util.warn("Save the current buffer before opening " .. path)
+            else
+                util.warn(err)
+            end
+            return
+        end
+    end
+    if line then
+        vim.api.nvim_win_set_cursor(0, { line, 0 })
+        vim.cmd("normal! zvzz")
+    end
+end
+
 local function open_recipe(item)
     local path, line = require("just.source").locate(item)
     if not path then
         util.warn(line)
         return
     end
-    vim.cmd("edit " .. vim.fn.fnameescape(path))
-    vim.api.nvim_win_set_cursor(0, { line, 0 })
-    vim.cmd("normal! zvzz")
+    edit_file(path, line)
 end
 
 function M.edit_justfile(opts)
@@ -148,7 +165,7 @@ function M.edit_justfile(opts)
         return
     end
     ctx.process = justfile.edit(ctx.cwd, ui_request(ctx, function(path)
-        vim.cmd("edit " .. vim.fn.fnameescape(path))
+        edit_file(path)
     end))
 end
 
