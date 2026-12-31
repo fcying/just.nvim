@@ -283,7 +283,10 @@ local function task_async_runner(request)
 
     local invocation = request.invocation
     local worker = { label = task_args, args = args, invocation = invocation, start_time = vim.loop.hrtime() }
-    local entry = { args = args, label = task_args, values = request.values, status = "Running", invocation = invocation }
+    local entry = {
+        args = args, label = task_args, status = "Running", invocation = invocation,
+        values = request.values, source = request.source,
+    }
     local qf_id
     -- A queued replacement can start after the user has switched windows.
     local origin = request.origin
@@ -411,7 +414,7 @@ local function task_async_runner(request)
         util.err("Failed to start job: " .. msg)
         return
     end
-    if not invocation.dry_run then remember(cwd, entry) end
+    if not request.preview_only then remember(cwd, entry) end
     if handle then worker.timer = vim.defer_fn(tick, 1000) end
     qf_id = quickfix.start(task_args, cwd, origin)
     entry.qf_id = qf_id
@@ -427,6 +430,13 @@ function M.complete(lead, line, pos)
     end, lead, line, pos)
 end
 
+local function same_source(entry, item)
+    if entry.source then return entry.source == item.module.source end
+    local file = entry.invocation.justfile
+    if not file then return true end
+    return vim.fn.fnamemodify(file, ":p") == item.module.source
+end
+
 local function pick_recipe(data, ctx, replace_target)
     local cwd = ctx.cwd
     local items = {}
@@ -438,7 +448,8 @@ local function pick_recipe(data, ctx, replace_target)
     local recent = {}
     for i, entry in ipairs(history[cwd] or {}) do
         local item = index[entry.invocation.name]
-        if item and not recent[item] then
+        -- A fallback file or an explicit -f can define a different recipe with this name.
+        if item and not recent[item] and same_source(entry, item) then
             recent[item] = { rank = i, values = entry.values }
         end
     end
@@ -467,7 +478,7 @@ local function pick_recipe(data, ctx, replace_target)
             local replace = replace_target ~= nil and replace_target == async_worker
             M.run_task({
                 fargs = args, bang = replace, cwd = cwd, buf = ctx.buf, values = values,
-                workdir = justfile.directory(item.module, item.recipe, cwd),
+                source = item.module.source, workdir = justfile.directory(item.module, item.recipe, cwd),
             })
         end, action)
     end, "Just Tasks", function(item, callback)
@@ -540,7 +551,8 @@ function M.run_task(request)
         path = vim.api.nvim_buf_get_name(buf),
     }
     request.invocation = cli.parse(request.fargs)
-    local ok, err = pcall(save_buffers, request.origin.buf, request.invocation.dry_run)
+    request.preview_only = request.invocation.dry_run or request.invocation.query
+    local ok, err = pcall(save_buffers, request.origin.buf, request.preview_only)
     if not ok then
         util.err("Cannot save before running: " .. err)
         return
@@ -562,7 +574,7 @@ function M.run_last_task(args)
         return
     end
     local last = entries[1]
-    M.run_task({ bang = args.bang, fargs = last.args, values = last.values })
+    M.run_task({ bang = args.bang, fargs = last.args, values = last.values, source = last.source })
 end
 
 function M.run_history()
@@ -597,6 +609,10 @@ function M.run_history()
                     util.warn("Select a named recipe to edit arguments")
                     return
                 end
+                if entry.source and not same_source(entry, recipe) then
+                    util.warn("The recipe now belongs to a different justfile. Use :JustSelect to enter fresh arguments.")
+                    return
+                end
                 local params = recipe.recipe.parameters
                 local previous = arguments.previous(params, entry.args, invocation.index)
                 if not previous then
@@ -609,13 +625,14 @@ function M.run_history()
                     args[1] = entry.args[invocation.index]
                     M.run_task({
                         fargs = vim.list_extend(prefix, args), values = values, cwd = cwd, buf = ctx.buf,
+                        source = recipe.module.source,
                         workdir = justfile.directory(recipe.module, recipe.recipe, cwd, invocation),
                     })
                 end, "edit")
             end, invocation)
             return
         end
-        M.run_task({ fargs = entry.args, values = entry.values, cwd = cwd, buf = ctx.buf })
+        M.run_task({ fargs = entry.args, values = entry.values, source = entry.source, cwd = cwd, buf = ctx.buf })
     end, "Just History")
 end
 

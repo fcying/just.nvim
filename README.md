@@ -74,7 +74,7 @@ An open quickfix window keeps its height. Finishing a task does not open or clos
 
 `:JustOutput` also works when task history is disabled. Only quickfix IDs are retained, not copies of the logs. Once Neovim evicts a list, its output cannot be reopened. Set `strip_ansi = false` to keep raw color codes and terminal hyperlinks.
 
-History is kept in memory per working directory. Repeating a command with the same arguments moves it to the top instead of creating a duplicate. Arguments appear in history and quickfix; avoid passing secrets. `remember_args` uses the most recent run of that recipe if it was started from picker answers. Editor keywords are expanded afresh in `:JustSelect`.
+History is kept in memory per working directory. Repeating a command with the same arguments moves it to the top instead of creating a duplicate. Arguments appear in history and quickfix; avoid passing secrets. `remember_args` only reuses picker answers for the same recipe in the same justfile or module. Editor keywords are expanded afresh in `:JustSelect`.
 
 Set `history_limit = 0` to clear stored runs and disable `:JustLast`, `:JustHistory`, recent-first sorting and argument memory. This does not clear quickfix, command-line or external input histories.
 
@@ -96,9 +96,9 @@ The picker shows recipe groups and aliases. Snacks and Telescope reuse each reci
 | Ctrl-E | Jump to the recipe definition | Edit the selected named recipe's arguments and run it |
 | Ctrl-O | — | Open the selected run's output without executing it |
 
-For history entries that cannot be represented by one input per parameter (for example, repeated options or multiple recipes), use Enter to rerun the original arguments. Ctrl-E will not silently discard them.
+For history entries that cannot be represented by one input per parameter (for example, repeated options or multiple recipes), use Enter to rerun the original arguments. Ctrl-E will not silently discard them. If a recipe selected earlier now resolves to another justfile, Ctrl-E asks you to use `:JustSelect` instead. Enter still replays the original command using Just's current file lookup.
 
-Dry runs are shown in quickfix and `:JustOutput`, but do not replace `:JustLast` or appear in `:JustHistory`. Just's dry run is not a sandbox: only use trusted justfiles.
+Dry runs and queries such as `:Just --list` and `:Just --show build` are shown in quickfix and `:JustOutput`, but do not save ordinary source files, replace `:JustLast` or appear in `:JustHistory`. Just's dry run is not a sandbox: only use trusted justfiles.
 
 `:Just` completes common CLI options, recipe names and arguments after options and variable assignments, e.g. `:Just --dry-run build re<Tab>` or `:Just --set target host build <Tab>`. Execution passes the original arguments to Just. History editing preserves the option and variable prefix. Unrecognized options are left to Just rather than guessed.
 

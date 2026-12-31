@@ -33,11 +33,11 @@ register("value", {
     "group", "indentation", "jobs", "justfile-name", "list-heading", "list-prefix", "shell",
     "shell-arg", "tempdir", "timestamp-format",
 })
-register("command", {
-    "changelog", "choose", "clean", "command", "completions", "dump", "edit", "evaluate",
-    "fmt", "fmt-files", "groups", "help", "init", "json", "list", "man", "summary",
-    "usage", "variables", "version",
+register("query", {
+    "changelog", "completions", "dump", "evaluate", "groups", "help", "list", "man",
+    "summary", "usage", "variables", "version",
 })
+register("command", { "choose", "clean", "command", "edit", "fmt", "fmt-files", "init", "json" })
 
 local names = {}
 for name in pairs(kinds) do table.insert(names, name) end
@@ -45,7 +45,8 @@ table.sort(names)
 
 -- Accept aliases without suggesting them in completion.
 register("flag", { "no-dependencies" })
-register("command", { "eval", "format", "format-files", "initialize", "request" })
+register("query", { "eval" })
+register("command", { "format", "format-files", "initialize", "request" })
 
 function M.options(lead)
     local matches = {}
@@ -114,7 +115,8 @@ function M.parse(argv)
         if not kind or (kind == "flag" and value) then
             parsed.pending = "unknown"
             return parsed
-        elseif kind == "command" or kind == "show" then
+        elseif kind == "command" or kind == "query" or kind == "show" then
+            parsed.query = kind ~= "command"
             parsed.pending = "command"
             if kind == "show" and not value and not argv[i] then parsed.pending = "show" end
             return parsed
