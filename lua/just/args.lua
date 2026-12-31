@@ -1,4 +1,7 @@
 local M = {}
+local cli = require("just.cli")
+
+local path_kinds = { file = "file", filename = "file", filepath = "file", path = "file", dir = "dir", directory = "dir" }
 
 local keyword_map = {
     FILEPATH = "%:p", FILENAME = "%:t", FILEDIR = "%:p:h", FILEEXT = "%:e",
@@ -84,7 +87,7 @@ local function quote_word(word)
     return '"' .. word:gsub('([\\"])', '\\%1') .. '"'
 end
 
-local function argument_at(params, words, previous)
+local function argument_at(params, words, previous, recipe_index)
     local positionals, options = {}, {}
     for _, param in ipairs(params) do
         if param.long then options["--" .. param.long] = param end
@@ -93,7 +96,7 @@ local function argument_at(params, words, previous)
     end
     local index, pending = 1, nil
     local tail, tail_name
-    for i = 2, #words do
+    for i = (recipe_index or 1) + 1, #words do
         local word = words[i]
         local opt = options[word]
         local key, value = word:match("^(%-[^=]+)=(.*)$")
@@ -131,34 +134,55 @@ local function argument_at(params, words, previous)
     return pending or positionals[index], pending == nil
 end
 
-function M.previous(params, args)
+function M.previous(params, args, recipe_index)
     local previous = {}
-    local _, editable = argument_at(params, args, previous)
+    local _, editable = argument_at(params, args, previous, recipe_index)
     if editable then return previous end
 end
 
-function M.complete(index, lead, line, pos)
+local function complete_path(lead, kind)
+    local paths = vim.fn.getcompletion(lead:gsub("\\([ \t])", "%1"), kind)
+    for i, path in ipairs(paths) do
+        paths[i] = path:gsub("([ \t])", "\\%1")
+    end
+    return paths
+end
+
+function M.complete(get_index, lead, line, pos)
     local prefix = line:sub(1, pos - #lead)
     local rest = prefix:match("%f[%a]Just!?%s+(.*)$")
     if not rest then
-        rest = prefix:match("%f[%a]JustEdit%s+$")
-        if not rest then return {} end
+        if not prefix:match("%f[%a]JustEdit%s+$") then return {} end
         rest = ""
     end
-    -- Escaped spaces in fargs do not start a new positional argument.
-    rest = rest:gsub("\\\\", "_"):gsub("\\%s", "_")
-    local words = vim.split(rest, "%s+", { trimempty = true })
+    -- Match fargs escaping while keeping explicit justfile paths intact.
+    local words = vim.split(rest:gsub("\\\\", "\1"):gsub("\\%s", "\2"), "%s+", { trimempty = true })
+    for i, word in ipairs(words) do
+        words[i] = word:gsub("\1", "\\"):gsub("\2", " ")
+    end
+    local invocation = cli.parse(words)
+    local pending = invocation.pending
+    if pending == "justfile" or pending == "global_fallback" then return complete_path(lead, "file") end
+    if pending == "working_directory" then return complete_path(lead, "dir") end
+    if pending and pending ~= "show" then return {} end
+    if not invocation.index and not pending and vim.startswith(lead, "-") then
+        return cli.options(lead)
+    end
+    local index = get_index(invocation)
     local matches = {}
-    if #words == 0 then
+    if not invocation.index then
         for name in pairs(index) do
             if vim.startswith(name, lead) then table.insert(matches, name) end
         end
     else
-        local item = index[words[1]]
+        local item = index[invocation.name]
         if not item then return matches end
-        local param = argument_at(item.recipe.parameters, words)
+        local param = argument_at(item.recipe.parameters, words, nil, invocation.index)
         if not param then return matches end
-        for _, value in ipairs(choices_for(pattern_for(param)) or {}) do
+        local choices = choices_for(pattern_for(param))
+        local kind = path_kinds[param.name:lower()]
+        if not choices and kind then return complete_path(lead, kind) end
+        for _, value in ipairs(choices or {}) do
             if vim.startswith(value, lead) then table.insert(matches, value) end
         end
     end
@@ -168,6 +192,13 @@ end
 
 function M.collect(name, parameters, previous, done, action)
     local args, values = { name }, {}
+    -- Resolve buffer-dependent keywords before an input window takes focus.
+    local expanded = {}
+    if action ~= "edit" then
+        for _, param in ipairs(parameters) do
+            expanded[param.name] = keyword(param.name)
+        end
+    end
     local function next_arg(index, retry, input)
         local param = parameters[index]
         if not param then
@@ -249,9 +280,9 @@ function M.collect(name, parameters, previous, done, action)
             return
         end
 
-        local expanded = keyword(param.name)
-        if action ~= "edit" and not retry and expanded and expanded ~= "" then
-            accept(expanded)
+        local value = expanded[param.name]
+        if not retry and value and value ~= "" then
+            accept(value)
             return
         end
         local choices = choices_for(pattern)
@@ -283,7 +314,9 @@ function M.collect(name, parameters, previous, done, action)
         elseif param.default ~= nil then
             prompt = prompt .. " [empty: use Just defaults]"
         end
-        vim.ui.input({ prompt = prompt .. ": ", default = initial }, accept)
+        vim.ui.input({
+            prompt = prompt .. ": ", default = initial, completion = path_kinds[param.name:lower()],
+        }, accept)
     end
     next_arg(1)
 end

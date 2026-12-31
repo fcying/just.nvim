@@ -75,12 +75,20 @@ local function test()
         "[positional-arguments]",
         "words +args:",
         [[    @printf '[%s]\n' "$@"]],
+        "preview:",
+        "    @touch preview-ran",
+        "import 'more tasks.just'",
     }, project .. "/justfile")
     fn.writefile({
         '[arg("mode", pattern="debug|release")]',
         "build path mode:",
         "    @echo '{{path}} {{mode}}'",
+        "import 'sub/imported.just'",
     }, project .. "/tools.just")
+    fn.writefile({ "import? 'not-present.just'", "import 'sub/imported.just'" }, project .. "/more tasks.just")
+    fn.writefile({ "# Nested", "@nested:", "    echo nested" }, project .. "/sub/imported.just")
+    fn.writefile({ "alternate:", "    @echo alternate" }, project .. "/other file.just")
+    fn.writefile({ "sample" }, project .. "/sub/example.txt")
     fn.writefile({}, project .. "/src.c")
     api.nvim_set_current_dir(project .. "/sub")
     setup(10)
@@ -92,6 +100,13 @@ local function test()
     eq(nil, args.previous(params, { "build", "one", "deploy" }))
     eq(nil, args.previous(params, { "build", "one", "--tag", "dev", "--tag", "prod" }))
     eq({ "debug", "release" }, fn.getcompletion([[Just tools::build two\ words ]], "cmdline"))
+    eq({ "release" }, fn.getcompletion([[Just --dry-run --no-deps tools::build two\ words re]], "cmdline"))
+    eq({ "release" }, fn.getcompletion("Just --set greet hi tools::build x re", "cmdline"))
+    eq({ "release" }, fn.getcompletion("Just greet=hi tools::build x re", "cmdline"))
+    eq({ "example.txt" }, fn.getcompletion("Just tools::build ex", "cmdline"))
+    eq({ "alternate" }, fn.getcompletion([[Just -f ../other\ file.just alt]], "cmdline"))
+    eq({ "--dry-run" }, fn.getcompletion("Just --dry", "cmdline"))
+    eq({ "nested" }, fn.getcompletion("Just --show nest", "cmdline"))
 
     -- Native inputlist and input: select greet, enter a name, accept literal and computed defaults.
     fn.feedkeys("2\rAda Lovelace\r\r\r", "nt")
@@ -148,12 +163,24 @@ local function test()
     args.collect("words", params, {}, function(argv) collected = argv end)
     eq({ "words" }, collected)
     params[1].pattern = "debug|release"
-    eq({ "release" }, args.complete({ words = { recipe = { parameters = params } } },
-        "r", "Just words debug r", #"Just words debug r"))
+    local function variadic_index() return { words = { recipe = { parameters = params } } } end
+    eq({ "release" }, args.complete(variadic_index, "r", "Just words debug r", #"Just words debug r"))
 
     edit("greet", "/justfile", 4)
     edit("tools::build", "/tools.just", 2)
     edit("ok", "/justfile", 4)
+    edit("nested", "/sub/imported.just", 2)
+    edit("tools::nested", "/sub/imported.just", 2)
+    run("Just --set greet hello ok again", 0)
+    run("Just --dry-run preview", 0)
+    eq(0, fn.filereadable(project .. "/preview-ran"))
+    run("JustLast", 0)
+    output("hello again there")
+    vim.cmd("Just --no-deps greet=hello slow 10")
+    eq("slow", just.status().task)
+    eq({ "10" }, just.status().args)
+    run("JustStop!", 130)
+    fn.delete(project .. "/ready")
     start()
     run("JustStop", 130)
     start()
@@ -161,11 +188,22 @@ local function test()
     output("hello new name there")
 
     vim.cmd("JustEdit tools::build")
+    vim.cmd("split")
+    local same_buffer = api.nvim_get_current_buf()
+    assert(not vim.wait(120, function() return api.nvim_get_current_buf() ~= same_buffer end, 10))
+    vim.cmd("close")
+    vim.cmd("JustEdit tools::build")
     api.nvim_set_current_dir(fallback)
     eq({ "global" }, fn.getcompletion("Just g", "cmdline"))
+    local override = [[Just --global-fallback-justfile ../project/other\ file.just ]]
+    eq({ "alternate" }, fn.getcompletion(override .. "alt", "cmdline"))
+    run(override .. "alternate", 0)
+    output("alternate")
+    run("JustLast", 0)
+    output("alternate")
     run("Just global", 0)
     output("fallback")
-    eq(project .. "/justfile", api.nvim_buf_get_name(0))
+    eq(project .. "/sub/imported.just", api.nvim_buf_get_name(0))
 
     setup(0)
     run("Just global", 0)

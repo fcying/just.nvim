@@ -112,6 +112,7 @@ local function telescope_picker(pickers, items, on_select, title, preview)
                     end
                 end
                 map({ "i", "n" }, "<C-r>", confirm("defaults"), { nowait = true })
+                map({ "i", "n" }, "<C-d>", confirm("dry_run"), { nowait = true })
             else
                 map({ "i", "n" }, "<C-o>", confirm("output"), { nowait = true })
             end
@@ -161,6 +162,8 @@ local function snacks_picker(select, items, opts, on_select, preview)
         -- Snacks.win maps shorter keys last with nowait, ahead of <C-r> chords.
         keys["<C-r>"] = { "just_defaults", mode = { "i", "n" } }
         actions.just_defaults = confirm("defaults")
+        keys["<C-d>"] = { "just_dry_run", mode = { "i", "n" } }
+        actions.just_dry_run = confirm("dry_run")
         close = snacks_preview(opts.snacks, preview)
     else
         keys["<C-o>"] = { "just_output", mode = { "i", "n" } }

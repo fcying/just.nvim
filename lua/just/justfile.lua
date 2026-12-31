@@ -1,14 +1,14 @@
 local M = {}
 local config = require("just.config").config
 
-function M.args(args)
-    if not config.global_justfile then return args end
+function M.args(args, invocation)
+    if not config.global_justfile or (invocation and invocation.global_fallback) then return args end
     local path = vim.fn.fnamemodify(config.global_justfile, ":p")
     return vim.list_extend({ "--global-fallback-justfile", path }, args)
 end
 
-local function command(args)
-    local cmd = M.args(args)
+local function command(args, invocation)
+    local cmd = M.args(args, invocation)
     table.insert(cmd, 1, "just")
     return cmd
 end
@@ -43,8 +43,10 @@ local function decode(result)
 end
 
 -- Completion must return immediately to Neovim's command-line callback.
-function M.read(cwd, callback, timeout)
-    local cmd = command({ "--dump", "--dump-format", "json" })
+function M.read(cwd, callback, timeout, invocation)
+    local cmd = command({}, invocation)
+    if invocation and invocation.sources then vim.list_extend(cmd, invocation.sources) end
+    vim.list_extend(cmd, { "--dump", "--dump-format", "json" })
     local opts = { cwd = cwd, text = true, timeout = timeout }
     if not callback then
         return decode(vim.system(cmd, opts):wait())
@@ -143,10 +145,11 @@ local function join(dir, path)
     return vim.fs.normalize(vim.fs.joinpath(dir, path))
 end
 
-local function base_dir(module, cwd)
+local function base_dir(module, cwd, invocation)
     if not module.source then return cwd end
     local global = config.global_justfile or vim.env.JUST_GLOBAL_FALLBACK_JUSTFILE
-    if global and vim.fn.fnamemodify(global, ":p") == module.source then
+    if invocation and invocation.global_fallback then global = invocation.global_fallback end
+    if global and join(cwd, vim.fs.normalize(global)) == module.source then
         -- Global fallback runs at the VCS root, not next to the global file.
         local markers = { ".git", ".hg", ".svn", ".bzr", "_darcs" }
         local root = vim.fs.find(markers, { upward = true, path = cwd, stop = vim.env.JUST_CEILING })[1]
@@ -156,7 +159,7 @@ local function base_dir(module, cwd)
     return vim.fs.dirname(module.source)
 end
 
-function M.directory(module, recipe, cwd)
+function M.directory(module, recipe, cwd, invocation)
     local settings = module.settings
     local no_cd = settings.no_cd
     local subdir
@@ -169,27 +172,33 @@ function M.directory(module, recipe, cwd)
         end
     end
     if no_cd and not subdir then return cwd end
-    local dir = base_dir(module, cwd)
+    local dir
+    if invocation and invocation.working_directory then
+        dir = join(cwd, invocation.working_directory)
+    else
+        dir = base_dir(module, cwd, invocation)
+    end
     if settings.working_directory then dir = join(dir, settings.working_directory) end
     -- Do not evaluate arbitrary Just expressions in the editor.
     if type(subdir) == "string" then dir = join(dir, subdir) end
     return dir
 end
 
-function M.run_directory(data, name, cwd)
+function M.run_directory(data, invocation, cwd)
+    local name = invocation.name
     local module = data
     name = name or module.first
-    if not name then return M.directory(module, nil, cwd) end
+    if not name then return M.directory(module, nil, cwd, invocation) end
     local path = vim.split(name, "::", { plain = true })
     for i = 1, #path - 1 do
         local child = module.modules[path[i]]
-        if not child then return M.directory(module, nil, cwd) end
+        if not child then return M.directory(module, nil, cwd, invocation) end
         module = child
     end
     local key = path[#path]
     local alias = module.aliases and module.aliases[key]
     if alias then key = alias.target end
-    return M.directory(module, module.recipes[key], cwd)
+    return M.directory(module, module.recipes[key], cwd, invocation)
 end
 
 return M

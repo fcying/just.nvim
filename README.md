@@ -59,12 +59,14 @@ build:
 |`:JustSelect[!]`|Choose a public recipe, then fill in its arguments. With `!`, replace the running task only after confirming all prompts and saving successfully.|
 |`:JustHistory`|Pick a previous run by command, status and duration. Reuse the exact arguments without prompting.|
 |`:JustOutput`|Reopen the latest task's quickfix list in the current working directory without rerunning it.|
-|`:JustEdit [recipe]`|Open the project justfile, or jump to a public recipe by name, alias or module path (`:JustEdit tools::build`).|
+|`:JustEdit [recipe]`|Open the project justfile, or jump to a public recipe by name, alias or module path (`:JustEdit tools::build`), including recipes in imported files.|
 |`:JustLast[!]`|Repeat the last started task in the current working directory with its original arguments, including expanded file paths. History lasts for this Neovim session.|
 |`:JustStop[!]`|Request termination, or force termination with `!`. Both cancel a queued restart.|
 |JustCreateTemplate|Create template justfile from `justfile_template`.|
 
 Only one task runs at a time. `:Just! build`, `:JustLast!` and a confirmed `:JustSelect!` first request termination, then force it after one second if necessary. A failed save cancels the new run. Stopped tasks report code 130 to `post_run`. On Unix, signals target the recipe's process group. Exiting Neovim terminates outstanding jobs without starting queued tasks.
+
+When `save_before_run` is `"current"`, the picker updates a modified justfile before reading its recipes. `"all"` also updates other loaded, listed Just buffers. Ordinary source files are saved only when starting a real task. `"none"` always uses the version on disk. Completion never writes files. Changing the invoking window, buffer or working directory invalidates pending selections.
 
 Each run has its own quickfix list. Use `:colder` to see previous output. Move the quickfix cursor up to pause scrolling and press `G` to resume. Failed runs include the exit code.
 
@@ -76,9 +78,11 @@ Set `history_limit = 0` to clear stored runs and disable `:JustLast`, `:JustHist
 
 Just searches from Neovim's working directory. By default, a missing justfile is an error. Use `:JustCreateTemplate` to create one explicitly.
 
-With Just 1.60+, set `global_justfile = "~/.justfile"` to enable `--global-fallback-justfile` for execution, completion, `:JustSelect` and `:JustEdit`. Project recipes take priority. A missing recipe in an existing project does not trigger fallback unless the project enables `set fallback`.
+With Just 1.60+, set `global_justfile = "~/.justfile"` to enable `--global-fallback-justfile` for execution, completion, `:JustSelect` and `:JustEdit`. An explicit `--global-fallback-justfile` overrides this setting for that invocation. Project recipes take priority. A missing recipe in an existing project does not trigger fallback unless the project enables `set fallback`.
 
 Recipe selection and editing run asynchronously. Completion is synchronous. Both the picker and completion need `just --dump --dump-format json` and Neovim 0.10+. `:JustEdit` uses `just --edit` with an external `echo` executable to locate even a broken justfile. Without `echo`, editing requires valid JSON metadata with a `source` field.
+
+`:JustEdit name` follows literal `import` and `import?` paths relative to their source files, including nested imports and modules. Computed or expanded import paths and globs are not resolved.
 
 The picker shows recipe groups and aliases. Snacks and Telescope reuse each recipe preview until the picker closes. Missing optional pickers fall back to `vim.ui.select`. In Snacks and Telescope:
 
@@ -86,10 +90,15 @@ The picker shows recipe groups and aliases. Snacks and Telescope reuse each reci
 |-----|---------------|----------------|
 | Enter | Fill in arguments | Repeat the exact invocation |
 | Ctrl-R | Ask only for required arguments, letting Just supply defaults | — |
+| Ctrl-D | Fill in arguments and preview the commands with `just --dry-run` | — |
 | Ctrl-E | Jump to the recipe definition | Edit the selected named recipe's arguments and run it |
 | Ctrl-O | — | Open the selected run's output without executing it |
 
 For history entries that cannot be represented by one input per parameter (for example, repeated options or multiple recipes), use Enter to rerun the original arguments. Ctrl-E will not silently discard them.
+
+Dry runs are shown in quickfix and `:JustOutput`, but do not replace `:JustLast` or appear in `:JustHistory`. Just's dry run is not a sandbox: only use trusted justfiles.
+
+`:Just` completes common CLI options, recipe names and arguments after options and variable assignments, e.g. `:Just --dry-run build re<Tab>` or `:Just --set target host build <Tab>`. Execution passes the original arguments to Just. History editing preserves the option and variable prefix. Unrecognized options are left to Just rather than guessed.
 
 Quickfix resolves relative diagnostics against the selected recipe's directory, including literal `working-directory` settings and `[no-cd]`. For commands with multiple recipes, the first recipe determines the directory. Dynamic working-directory expressions are not evaluated by the plugin.
 
@@ -110,6 +119,7 @@ return ""
 - With a Just version that reports argument metadata, simple alternatives like `[arg("mode", pattern="debug|release", help="Build mode")]` become a choice menu.
 - The default choice is labeled and comes first unless a remembered choice takes priority. Empty required arguments and invalid digit-only inputs (`[0-9]+` or `\d+`) prompt again. Just validates other regular expressions.
 - Other values use `vim.ui.input`. Literal defaults are editable. Leave a computed default blank to let Just supply the remaining positional defaults.
+- `file`, `filename`, `filepath` and `path` offer file completion; `dir` and `directory` offer directory completion. Use Tab in `:Just` or a completion-aware input UI. Completion starts in Neovim's working directory.
 - In `*args` and `+args` prompts only, spaces separate arguments. Use single or double quotes, or escape a space with `\`. For example, `-v --filter "hello world"` passes three arguments. `""` passes one empty argument. A blank `*args` prompt omits the arguments; `+args` requires a value. No shell expansion is performed by the picker.
 - Parameters named `FILEPATH`, `FILENAME`, `FILEDIR`, `FILEEXT`, `FILENOEXT`, `RELPATH`, `RELDIR`, `CWD`, `TIME`, `DATE`, `USDATE`, `USERNAME`, `OS` or `PCNAME` expand automatically.
 

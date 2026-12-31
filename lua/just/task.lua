@@ -4,6 +4,7 @@ local util = require("just.util")
 local justfile = require("just.justfile")
 local arguments = require("just.args")
 local quickfix = require("just.quickfix")
+local cli = require("just.cli")
 
 local async_worker = nil
 local history = {}
@@ -34,14 +35,26 @@ function M.setup()
     end
 end
 
--- Ignore results if the user has since changed context or opened another picker.
-local function ui_request(cwd, buf, callback)
-    local token = {}
-    pending_ui = token
+local function context()
+    local ctx = {
+        cwd = vim.fn.getcwd(),
+        buf = vim.api.nvim_get_current_buf(),
+        win = vim.api.nvim_get_current_win(),
+        path = vim.api.nvim_buf_get_name(0),
+    }
+    pending_ui = ctx
+    return ctx
+end
+
+local function current(ctx)
+    return pending_ui == ctx and vim.api.nvim_get_current_win() == ctx.win
+        and vim.api.nvim_get_current_buf() == ctx.buf and vim.fn.getcwd() == ctx.cwd
+        and vim.api.nvim_buf_get_name(0) == ctx.path
+end
+
+local function ui_request(ctx, callback)
     return function(result, err)
-        if pending_ui ~= token then return end
-        pending_ui = nil
-        if vim.fn.getcwd() ~= cwd or vim.api.nvim_get_current_buf() ~= buf then return end
+        if not current(ctx) then return end
         if not result then
             util.err(err)
             return
@@ -50,43 +63,81 @@ local function ui_request(cwd, buf, callback)
     end
 end
 
+local function update_file(buf)
+    if vim.bo[buf].buftype == "" and vim.bo[buf].modified then
+        vim.api.nvim_buf_call(buf, function() vim.cmd("silent update") end)
+    end
+end
+
+local function update_justfile(buf)
+    if not vim.bo[buf].modified then return end
+    local path = vim.api.nvim_buf_get_name(buf)
+    if path == "" then return end
+    local name = vim.fs.basename(path)
+    local global = config.global_justfile
+    if vim.bo[buf].filetype == "just" or name:lower():match("^%.?justfile$")
+        or name:match("%.just$") or name == config.justfile_name
+        or (global and path == vim.fn.fnamemodify(global, ":p")) then
+        update_file(buf)
+    end
+end
+
+local function save_buffers(buf, metadata_only)
+    if config.save_before_run == "all" then
+        if metadata_only then
+            for _, id in ipairs(vim.api.nvim_list_bufs()) do
+                if vim.api.nvim_buf_is_loaded(id) and vim.bo[id].buflisted then update_justfile(id) end
+            end
+        else
+            vim.cmd("silent wall")
+        end
+    elseif config.save_before_run == "current" then
+        if metadata_only then
+            update_justfile(buf)
+        else
+            update_file(buf)
+        end
+    end
+end
+
+local function read_recipes(ctx, callback, invocation)
+    local ok, err = pcall(save_buffers, ctx.buf, true)
+    if not ok then
+        util.err("Cannot save justfile: " .. err)
+        return
+    end
+    if not current(ctx) then return end
+    justfile.read(ctx.cwd, ui_request(ctx, callback), nil, invocation)
+end
+
 local function open_recipe(item)
-    local path = item.module.source
+    local path, line = require("just.source").locate(item)
     if not path then
-        util.err("Just did not report a justfile path")
+        util.warn(line)
         return
     end
     vim.cmd("edit " .. vim.fn.fnameescape(path))
-    local name = item.recipe.name
-    for i, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
-        local candidate = line:match("^@?([^%s:]+)[%s:]")
-        if candidate == name and not line:match("^[^%s:]+%s*:=") then
-            vim.api.nvim_win_set_cursor(0, { i, 0 })
-            vim.cmd("normal! zvzz")
-            return
-        end
-    end
-    util.warn("No definition for " .. item.name .. " in " .. path)
+    vim.api.nvim_win_set_cursor(0, { line, 0 })
+    vim.cmd("normal! zvzz")
 end
 
 function M.edit_justfile(opts)
     local available = check_just()
     if not available then return end
-    local cwd = vim.fn.getcwd()
-    local buf = vim.api.nvim_get_current_buf()
+    local ctx = context()
     local name = opts and opts.args
     if name and name ~= "" then
-        justfile.read(cwd, ui_request(cwd, buf, function(data)
+        read_recipes(ctx, function(data)
             local item = justfile.index(data)[name]
             if not item then
                 util.warn("Unknown recipe: " .. name)
                 return
             end
             open_recipe(item)
-        end))
+        end)
         return
     end
-    justfile.edit(cwd, ui_request(cwd, buf, function(path)
+    justfile.edit(ctx.cwd, ui_request(ctx, function(path)
         vim.cmd("edit " .. vim.fn.fnameescape(path))
     end))
 end
@@ -94,10 +145,15 @@ end
 function M.status()
     if not async_worker then return { running = false } end
     local worker = async_worker
+    local invocation = worker.invocation
+    local name = invocation.name or "(default)"
+    local args = {}
+    if invocation.pending then name = "(command)" end
+    if invocation.index then args = vim.list_slice(worker.args, invocation.index + 1) end
     return {
         running = true,
-        task = worker.args[1] or "(default)",
-        args = vim.list_slice(worker.args, 2),
+        task = name,
+        args = args,
         elapsed = (vim.loop.hrtime() - worker.start_time) / 1e9,
     }
 end
@@ -195,8 +251,9 @@ local function task_async_runner(request)
         })
     end
 
-    local worker = { label = task_args, args = args, start_time = vim.loop.hrtime() }
-    local entry = { args = args, label = task_args, values = request.values, status = "Running" }
+    local invocation = request.invocation
+    local worker = { label = task_args, args = args, invocation = invocation, start_time = vim.loop.hrtime() }
+    local entry = { args = args, label = task_args, values = request.values, status = "Running", invocation = invocation }
     local qf_id
     local workdir = request.workdir
     local seed = true
@@ -213,13 +270,13 @@ local function task_async_runner(request)
                 if async_worker ~= worker then return end
                 worker.lookup = nil
                 workdir = cwd
-                if data then workdir = justfile.run_directory(data, args[1], cwd) end
+                if data then workdir = justfile.run_directory(data, invocation, cwd) end
                 if worker.exit then
                     worker.exit()
                 else
                     flush()
                 end
-            end, 1000)
+            end, 1000, invocation)
             return
         end
         if not seed and efm:find("%%[+-]?[CZ]") then refresh = true end
@@ -298,7 +355,7 @@ local function task_async_runner(request)
 
     worker.job = require("plenary.job"):new({
         command = "just",
-        args = justfile.args(args),
+        args = justfile.args(args, invocation),
         cwd = cwd,
         env = vim.fn.environ(),
         detached = vim.fn.has("win32") == 0,
@@ -318,7 +375,7 @@ local function task_async_runner(request)
         util.err("Failed to start job: " .. msg)
         return
     end
-    remember(cwd, entry)
+    if not invocation.dry_run then remember(cwd, entry) end
     if handle then worker.timer = vim.defer_fn(tick, 1000) end
     qf_id = quickfix.start(task_args, cwd)
     entry.qf_id = qf_id
@@ -327,12 +384,15 @@ end
 
 function M.complete(lead, line, pos)
     if vim.fn.executable("just") == 0 then return {} end
-    local data = justfile.read(vim.fn.getcwd())
-    if not data then return {} end
-    return arguments.complete(justfile.index(data), lead, line, pos)
+    return arguments.complete(function(invocation)
+        local data = justfile.read(vim.fn.getcwd(), nil, nil, invocation)
+        if not data then return {} end
+        return justfile.index(data)
+    end, lead, line, pos)
 end
 
-local function pick_recipe(data, cwd, buf, replace_target)
+local function pick_recipe(data, ctx, replace_target)
+    local cwd = ctx.cwd
     local items = {}
     local index = justfile.index(data, items)
     if #items == 0 then
@@ -341,7 +401,7 @@ local function pick_recipe(data, cwd, buf, replace_target)
     end
     local recent = {}
     for i, entry in ipairs(history[cwd] or {}) do
-        local item = index[entry.args[1]]
+        local item = index[entry.invocation.name]
         if item and not recent[item] then
             recent[item] = { rank = i, values = entry.values }
         end
@@ -355,7 +415,7 @@ local function pick_recipe(data, cwd, buf, replace_target)
         return a.name < b.name
     end)
     require("just.ui").pick_task(items, function(item, action)
-        if not item or exiting then return end
+        if not item or not current(ctx) then return end
         if action == "edit" then
             open_recipe(item)
             return
@@ -365,10 +425,12 @@ local function pick_recipe(data, cwd, buf, replace_target)
             previous = recent[item].values or {}
         end
         arguments.collect(item.name, item.recipe.parameters, previous, function(args, values)
+            if not current(ctx) then return end
+            if action == "dry_run" then table.insert(args, 1, "--dry-run") end
             -- The user may have started another task while this picker was open.
             local replace = replace_target ~= nil and replace_target == async_worker
             M.run_task({
-                fargs = args, bang = replace, cwd = cwd, buf = buf, values = values,
+                fargs = args, bang = replace, cwd = cwd, buf = ctx.buf, values = values,
                 workdir = justfile.directory(item.module, item.recipe, cwd),
             })
         end, action)
@@ -383,14 +445,13 @@ function M.run_select_task(opts)
         report_busy()
         return
     end
-    local cwd = vim.fn.getcwd()
-    local buf = vim.api.nvim_get_current_buf()
     local available = check_just()
     if not available then return end
+    local ctx = context()
     local replace_target = async_worker
-    justfile.read(cwd, ui_request(cwd, buf, function(data)
-        pick_recipe(data, cwd, buf, replace_target)
-    end))
+    read_recipes(ctx, function(data)
+        pick_recipe(data, ctx, replace_target)
+    end)
 end
 
 local function stop_worker(restart, force)
@@ -425,14 +486,6 @@ function M.stop_current_task(opts)
     stop_worker(nil, opts and opts.bang)
 end
 
-local function save_buffers(buf)
-    if config.save_before_run == "all" then
-        vim.cmd("silent wall")
-    elseif config.save_before_run == "current" and vim.bo[buf].buftype == "" and vim.bo[buf].modified then
-        vim.api.nvim_buf_call(buf, function() vim.cmd("silent update") end)
-    end
-end
-
 function M.run_task(request)
     if exiting then return end
     if async_worker and not request.bang then
@@ -444,7 +497,8 @@ function M.run_task(request)
         util.warn("Directory changed, run the task again")
         return
     end
-    local ok, err = pcall(save_buffers, request.buf or vim.api.nvim_get_current_buf())
+    request.invocation = cli.parse(request.fargs)
+    local ok, err = pcall(save_buffers, request.buf or vim.api.nvim_get_current_buf(), request.invocation.dry_run)
     if not ok then
         util.err("Cannot save before running: " .. err)
         return
@@ -473,8 +527,8 @@ function M.run_history()
         report_busy()
         return
     end
-    local cwd = vim.fn.getcwd()
-    local buf = vim.api.nvim_get_current_buf()
+    local ctx = context()
+    local cwd = ctx.cwd
     local entries = history[cwd]
     if not entries then
         util.info("No previous task in this directory")
@@ -486,35 +540,39 @@ function M.run_history()
         table.insert(items, { label = label, entry = entry })
     end
     require("just.ui").pick_task(items, function(item, action)
-        if not item or exiting then return end
+        if not item or not current(ctx) then return end
         local entry = item.entry
         if action == "output" then
             quickfix.show(entry.qf_id)
             return
         end
         if action == "edit" then
-            justfile.read(cwd, ui_request(cwd, buf, function(data)
-                local recipe = justfile.index(data)[entry.args[1]]
+            local invocation = entry.invocation
+            read_recipes(ctx, function(data)
+                local recipe = justfile.index(data)[invocation.name]
                 if not recipe then
                     util.warn("Select a named recipe to edit arguments")
                     return
                 end
                 local params = recipe.recipe.parameters
-                local previous = arguments.previous(params, entry.args)
+                local previous = arguments.previous(params, entry.args, invocation.index)
                 if not previous then
                     util.warn("Cannot edit this invocation without losing arguments. Use Enter to rerun it unchanged.")
                     return
                 end
-                arguments.collect(entry.args[1], params, previous, function(args, values)
+                arguments.collect(invocation.name, params, previous, function(args, values)
+                    if not current(ctx) then return end
+                    local prefix = vim.list_slice(entry.args, 1, invocation.index - 1)
+                    args[1] = entry.args[invocation.index]
                     M.run_task({
-                        fargs = args, values = values, cwd = cwd, buf = buf,
-                        workdir = justfile.directory(recipe.module, recipe.recipe, cwd),
+                        fargs = vim.list_extend(prefix, args), values = values, cwd = cwd, buf = ctx.buf,
+                        workdir = justfile.directory(recipe.module, recipe.recipe, cwd, invocation),
                     })
                 end, "edit")
-            end))
+            end, invocation)
             return
         end
-        M.run_task({ fargs = entry.args, values = entry.values, cwd = cwd, buf = buf })
+        M.run_task({ fargs = entry.args, values = entry.values, cwd = cwd, buf = ctx.buf })
     end, "Just History")
 end
 
