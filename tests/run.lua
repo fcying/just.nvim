@@ -168,6 +168,10 @@ local function test()
     fn.feedkeys("\r", "nt")
     args.collect("words", params, {}, function(argv) collected = argv end)
     eq({ "words" }, collected)
+    -- Correct just the mistyped suffix, retaining the valid digits on retry.
+    fn.feedkeys("12x\r" .. api.nvim_replace_termcodes("<BS>3<CR>", true, false, true), "nt")
+    args.collect("count", { { name = "jobs", pattern = "[0-9]+" } }, {}, function(argv) collected = argv end)
+    eq({ "count", "123" }, collected)
     params[1].pattern = "debug|release"
     local function variadic_index() return { words = { recipe = { parameters = params } } } end
     eq({ "release" }, args.complete(variadic_index, "r", "Just words debug r", #"Just words debug r"))
@@ -192,6 +196,22 @@ local function test()
     start()
     run([[Just! ok new\ name]], 130, 0)
     output("hello new name there")
+
+    start()
+    exits = {}
+    local cfg = require("just.config").config
+    cfg.open_qf_on_start = true
+    cfg.jump_to_error = true
+    vim.cmd("Just! fail")
+    vim.cmd("tabnew")
+    local other = api.nvim_get_current_buf()
+    assert(vim.wait(3000, function() return #exits == 2 end))
+    eq({ 130, 1 }, exits)
+    eq(other, api.nvim_get_current_buf())
+    eq(0, fn.getqflist({ winid = 0 }).winid)
+    vim.cmd("tabclose")
+    cfg.open_qf_on_start = false
+    cfg.jump_to_error = false
 
     -- A newer command supersedes an in-flight edit even in the same window.
     vim.cmd("JustEdit tools::build")

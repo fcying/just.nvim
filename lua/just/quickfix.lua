@@ -35,7 +35,7 @@ function M.show(id)
     open()
 end
 
-function M.start(label, cwd)
+function M.start(label, cwd, origin)
     vim.fn.setqflist({}, " ", {
         -- Browsing an older run must not truncate newer lists on the next run.
         nr = "$",
@@ -43,8 +43,10 @@ function M.start(label, cwd)
         items = { { text = "[Just] " .. label }, { text = "[Cwd] " .. cwd } },
     })
     local id = vim.fn.getqflist({ id = 0 }).id
-    if config.open_qf_on_start then open(id) end
-    if config.qf_auto_scroll then vim.cmd("cbottom") end
+    if origin then
+        if config.open_qf_on_start then open(id) end
+        if config.qf_auto_scroll then vim.cmd("cbottom") end
+    end
     return id
 end
 
@@ -91,7 +93,7 @@ end
 function M.finish(id, status, message, refresh, origin)
     append(id, { items = { { text = "[Just] " .. message } } })
     local list = vim.fn.getqflist({ id = 0, nr = 0, winid = 0 })
-    if list.id ~= id or vim.api.nvim_get_current_tabpage() ~= origin.tab then return end
+    if not origin or list.id ~= id or vim.api.nvim_get_current_tabpage() ~= origin.tab then return end
     if refresh and list.winid ~= 0 then
         -- Incremental rendering skips previous rows changed by %C and %Z.
         vim.api.nvim_win_call(list.winid, function()
@@ -104,7 +106,7 @@ function M.finish(id, status, message, refresh, origin)
     if status ~= "Failed" then return end
     if config.open_qf_on_error and not config.open_qf_on_start then open(id) end
     if config.jump_to_error and vim.api.nvim_get_current_win() == origin.win
-        and vim.api.nvim_get_current_buf() == origin.buf then
+        and vim.api.nvim_get_current_buf() == origin.buf and vim.api.nvim_buf_get_name(0) == origin.path then
         for i, item in ipairs(vim.fn.getqflist()) do
             if item.valid == 1 and item.type ~= "I" then
                 local ok, err = pcall(vim.cmd, i .. "cc")

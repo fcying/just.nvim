@@ -208,10 +208,13 @@ local function signal_worker(worker, signal)
     local pid = job.pid
     if job.detached then pid = -pid end
     local result, err, name = vim.loop.kill(pid, signal)
-    if not result and name ~= "ESRCH" then
+    -- Plenary can still be draining pipes after the process group has exited.
+    if name == "ESRCH" then return true end
+    if not result then
         util.err("Failed to stop task: " .. err)
         return false
     end
+    worker.stopped = true
     return true
 end
 
@@ -265,11 +268,12 @@ local function task_async_runner(request)
     local worker = { label = task_args, args = args, invocation = invocation, start_time = vim.loop.hrtime() }
     local entry = { args = args, label = task_args, values = request.values, status = "Running", invocation = invocation }
     local qf_id
-    local origin = {
-        tab = vim.api.nvim_get_current_tabpage(),
-        win = vim.api.nvim_get_current_win(),
-        buf = vim.api.nvim_get_current_buf(),
-    }
+    -- A queued replacement can start after the user has switched windows.
+    local origin = request.origin
+    if vim.api.nvim_get_current_win() ~= origin.win or vim.api.nvim_get_current_buf() ~= origin.buf
+        or vim.api.nvim_buf_get_name(0) ~= origin.path then
+        origin = nil
+    end
     local workdir = request.workdir
     local seed = true
     local refresh = false
@@ -392,7 +396,7 @@ local function task_async_runner(request)
     end
     if not invocation.dry_run then remember(cwd, entry) end
     if handle then worker.timer = vim.defer_fn(tick, 1000) end
-    qf_id = quickfix.start(task_args, cwd)
+    qf_id = quickfix.start(task_args, cwd, origin)
     entry.qf_id = qf_id
     last_output[cwd] = qf_id
 end
@@ -478,14 +482,13 @@ local function stop_worker(restart, force)
     if not worker.stopped or force then
         local signal = "sigterm"
         if force then signal = "sigkill" end
-        local sent = signal_worker(worker, signal)
-        if not sent then return end
-        worker.stopped = true
+        local ok = signal_worker(worker, signal)
+        if not ok then return end
     end
     worker.restart = restart
     if not restart then
         cancel_escalation(worker)
-    elseif not worker.escalation then
+    elseif worker.stopped and not worker.escalation then
         local timer
         timer = vim.defer_fn(function()
             if async_worker == worker and worker.escalation == timer then
@@ -512,8 +515,15 @@ function M.run_task(request)
         util.warn("Directory changed, run the task again")
         return
     end
+    local buf = request.buf or vim.api.nvim_get_current_buf()
+    request.origin = {
+        tab = vim.api.nvim_get_current_tabpage(),
+        win = vim.api.nvim_get_current_win(),
+        buf = buf,
+        path = vim.api.nvim_buf_get_name(buf),
+    }
     request.invocation = cli.parse(request.fargs)
-    local ok, err = pcall(save_buffers, request.buf or vim.api.nvim_get_current_buf(), request.invocation.dry_run)
+    local ok, err = pcall(save_buffers, request.origin.buf, request.invocation.dry_run)
     if not ok then
         util.err("Cannot save before running: " .. err)
         return

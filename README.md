@@ -70,7 +70,7 @@ When `save_before_run` is `"current"`, the picker updates a modified justfile be
 
 Each run has its own quickfix list. Use `:colder` to see previous output. Move the quickfix cursor up to pause scrolling and press `G` to resume. Failed runs include the exit code.
 
-An open quickfix window keeps its height. Finishing a task does not open or close quickfix in another tab. Automatic error jumps only happen if the original window and buffer are still active.
+An open quickfix window keeps its height. Finishing a task does not open or close quickfix in another tab. Automatic error jumps only happen if the original window and buffer are still active. If you switch windows or buffers while a replacement waits for the old process to stop, it runs without opening quickfix or jumping to an error. Use `:JustOutput` to see the result.
 
 `:JustOutput` also works when task history is disabled. Only quickfix IDs are retained, not copies of the logs. Once Neovim evicts a list, its output cannot be reopened. Set `strip_ansi = false` to keep raw color codes and terminal hyperlinks.
 

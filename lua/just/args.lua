@@ -262,7 +262,7 @@ function M.collect(name, parameters, previous, done, action)
                 return
             end
             if (pattern == "[0-9]+" or pattern == "\\d+") and not value:match("^%d+$") then
-                next_arg(index, "digits only")
+                next_arg(index, "digits only", value)
                 return
             end
             values[param.name] = value
@@ -306,7 +306,7 @@ function M.collect(name, parameters, previous, done, action)
             }, accept)
             return
         end
-        local initial = remembered or ""
+        local initial = input or remembered or ""
         if retry then
             prompt = prompt .. " [" .. retry .. "]"
         elseif type(param.default) == "string" then
