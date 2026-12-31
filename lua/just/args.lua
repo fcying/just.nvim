@@ -35,6 +35,55 @@ local function flag(param)
     return param.flag or param.value ~= nil
 end
 
+local function variadic(param)
+    return param.kind == "star" or param.kind == "plus"
+end
+
+-- Tokenize only variadic prompt input. No shell evaluation or expansion.
+local function split_words(input)
+    local words, token = {}, {}
+    local quote, started
+    local i = 1
+    while i <= #input do
+        local char = input:sub(i, i)
+        if char == "\\" and quote ~= "'" then
+            local following = input:sub(i + 1, i + 1)
+            if following:match([=[[\%s"']]=]) then
+                char = following
+                i = i + 1
+            end
+            table.insert(token, char)
+            started = true
+        elseif quote then
+            if char == quote then
+                quote = nil
+            else
+                table.insert(token, char)
+            end
+        elseif char == "'" or char == '"' then
+            quote = char
+            started = true
+        elseif char:match("%s") then
+            if started then
+                table.insert(words, table.concat(token))
+                token, started = {}, false
+            end
+        else
+            table.insert(token, char)
+            started = true
+        end
+        i = i + 1
+    end
+    if quote then return nil, "unclosed quote" end
+    if started then table.insert(words, table.concat(token)) end
+    return words
+end
+
+local function quote_word(word)
+    if word ~= "" and not word:find([=[[\%s"']]=]) then return word end
+    return '"' .. word:gsub('([\\"])', '\\%1') .. '"'
+end
+
 local function argument_at(params, words, previous)
     local positionals, options = {}, {}
     for _, param in ipairs(params) do
@@ -43,6 +92,7 @@ local function argument_at(params, words, previous)
         if not param.long and not param.short then table.insert(positionals, param) end
     end
     local index, pending = 1, nil
+    local tail, tail_name
     for i = 2, #words do
         local word = words[i]
         local opt = options[word]
@@ -65,14 +115,19 @@ local function argument_at(params, words, previous)
         else
             param, value = positionals[index], word
             if not param then return nil, false end
-            index = index + 1
+            if not variadic(param) then index = index + 1 end
         end
-        if previous and param then
+        if previous and param and variadic(param) then
+            tail = tail or {}
+            tail_name = param.name
+            table.insert(tail, quote_word(value))
+        elseif previous and param then
             -- The form has one input per parameter; never collapse repeated options.
             if previous[param.name] ~= nil then return nil, false end
             previous[param.name] = value
         end
     end
+    if tail then previous[tail_name] = table.concat(tail, " ") end
     return pending or positionals[index], pending == nil
 end
 
@@ -113,7 +168,7 @@ end
 
 function M.collect(name, parameters, previous, done, action)
     local args, values = { name }, {}
-    local function next_arg(index, retry)
+    local function next_arg(index, retry, input)
         local param = parameters[index]
         if not param then
             done(args, values)
@@ -148,7 +203,22 @@ function M.collect(name, parameters, previous, done, action)
 
         local function accept(value)
             if value == nil then return end
-            if value == "" and (type(param.default) == "table" or param.kind == "star") then
+            if variadic(param) then
+                local words, err = split_words(value)
+                if not words then
+                    next_arg(index, err, value)
+                    return
+                end
+                if #words == 0 and param.kind == "plus" and param.default == nil then
+                    next_arg(index, "at least one value required")
+                    return
+                end
+                values[param.name] = value
+                vim.list_extend(args, words)
+                next_arg(index + 1)
+                return
+            end
+            if value == "" and type(param.default) == "table" then
                 if option then
                     next_arg(index + 1)
                 else
@@ -168,6 +238,15 @@ function M.collect(name, parameters, previous, done, action)
             if option then table.insert(args, option) end
             table.insert(args, value)
             next_arg(index + 1)
+        end
+
+        if variadic(param) then
+            local marker = "*"
+            if param.kind == "plus" then marker = "+" end
+            prompt = prompt .. " (" .. marker .. ", space-separated)"
+            if retry then prompt = prompt .. " [" .. retry .. "]" end
+            vim.ui.input({ prompt = prompt .. ": ", default = input or remembered or "" }, accept)
+            return
         end
 
         local expanded = keyword(param.name)

@@ -6,6 +6,7 @@ local default_config = {
     open_qf_on_start = true,            -- open quickfix when task start
     close_qf_on_success = false,        -- close quickfix when task success
     qf_height = 10,
+    strip_ansi = true,                  -- clean task output before parsing and display
     qf_auto_scroll = true,              -- follow output only while at the bottom
     jump_to_error = false,              -- jump to first valid diagnostic on failure
     save_before_run = "none",           -- "none", "current" or "all"

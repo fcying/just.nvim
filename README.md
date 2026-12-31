@@ -13,7 +13,7 @@ With [lazy](https://github.com/folke/lazy.nvim)
         'folke/snacks.nvim',                -- alternative task picker (optional)
         'nvim-telescope/telescope.nvim',    -- alternative task picker (optional)
     },
-    cmd = { "Just", "JustSelect", "JustLast", "JustHistory", "JustEdit", "JustStop", "JustCreateTemplate" },
+    cmd = { "Just", "JustSelect", "JustLast", "JustHistory", "JustOutput", "JustEdit", "JustStop", "JustCreateTemplate" },
     config = true
 }
 ```
@@ -27,6 +27,7 @@ require("just").setup({
     open_qf_on_start = true,            -- open quickfix when task start
     close_qf_on_success = false,        -- close quickfix when task success
     qf_height = 10,                     -- height when opening quickfix
+    strip_ansi = true,                  -- strip ANSI formatting before quickfix and progress display
     qf_auto_scroll = true,              -- follow output while at the bottom
     jump_to_error = false,              -- jump to the first valid diagnostic on failure
     save_before_run = "none",           -- "none", "current" (normal file) or "all" (:wall)
@@ -57,6 +58,7 @@ build:
 |`:Just[!] [recipe ...]`|Run Just's default recipe or pass the given arguments. Tab completes public recipes, aliases and simple enum values such as `:Just build re<Tab>`.|
 |`:JustSelect[!]`|Choose a public recipe, then fill in its arguments. With `!`, replace the running task only after confirming all prompts and saving successfully.|
 |`:JustHistory`|Pick a previous run by command, status and duration. Reuse the exact arguments without prompting.|
+|`:JustOutput`|Reopen the latest task's quickfix list in the current working directory without rerunning it.|
 |`:JustEdit [recipe]`|Open the project justfile, or jump to a public recipe by name, alias or module path (`:JustEdit tools::build`).|
 |`:JustLast[!]`|Repeat the last started task in the current working directory with its original arguments, including expanded file paths. History lasts for this Neovim session.|
 |`:JustStop[!]`|Request termination, or force termination with `!`. Both cancel a queued restart.|
@@ -65,6 +67,8 @@ build:
 Only one task runs at a time. `:Just! build`, `:JustLast!` and a confirmed `:JustSelect!` first request termination, then force it after one second if necessary. A failed save cancels the new run. Stopped tasks report code 130 to `post_run`. On Unix, signals target the recipe's process group. Exiting Neovim terminates outstanding jobs without starting queued tasks.
 
 Each run has its own quickfix list. Use `:colder` to see previous output. Move the quickfix cursor up to pause scrolling and press `G` to resume. Failed runs include the exit code.
+
+`:JustOutput` also works when task history is disabled. Only quickfix IDs are retained, not copies of the logs. Once Neovim evicts a list, its output cannot be reopened. Set `strip_ansi = false` to keep raw color codes and terminal hyperlinks.
 
 History is kept in memory per working directory. Repeating a command with the same arguments moves it to the top instead of creating a duplicate. Arguments appear in history and quickfix; avoid passing secrets. `remember_args` uses the most recent run of that recipe if it was started from picker answers. Editor keywords are expanded afresh in `:JustSelect`.
 
@@ -83,6 +87,7 @@ The picker shows recipe groups and aliases. Snacks and Telescope reuse each reci
 | Enter | Fill in arguments | Repeat the exact invocation |
 | Ctrl-R | Ask only for required arguments, letting Just supply defaults | — |
 | Ctrl-E | Jump to the recipe definition | Edit the selected named recipe's arguments and run it |
+| Ctrl-O | — | Open the selected run's output without executing it |
 
 For history entries that cannot be represented by one input per parameter (for example, repeated options or multiple recipes), use Enter to rerun the original arguments. Ctrl-E will not silently discard them.
 
@@ -105,6 +110,7 @@ return ""
 - With a Just version that reports argument metadata, simple alternatives like `[arg("mode", pattern="debug|release", help="Build mode")]` become a choice menu.
 - The default choice is labeled and comes first unless a remembered choice takes priority. Empty required arguments and invalid digit-only inputs (`[0-9]+` or `\d+`) prompt again. Just validates other regular expressions.
 - Other values use `vim.ui.input`. Literal defaults are editable. Leave a computed default blank to let Just supply the remaining positional defaults.
+- In `*args` and `+args` prompts only, spaces separate arguments. Use single or double quotes, or escape a space with `\`. For example, `-v --filter "hello world"` passes three arguments. `""` passes one empty argument. A blank `*args` prompt omits the arguments; `+args` requires a value. No shell expansion is performed by the picker.
 - Parameters named `FILEPATH`, `FILENAME`, `FILEDIR`, `FILEEXT`, `FILENOEXT`, `RELPATH`, `RELDIR`, `CWD`, `TIME`, `DATE`, `USDATE`, `USERNAME`, `OS` or `PCNAME` expand automatically.
 
 

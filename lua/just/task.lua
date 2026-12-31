@@ -7,6 +7,11 @@ local quickfix = require("just.quickfix")
 
 local async_worker = nil
 local history = {}
+local last_output = {}
+
+function M.show_output()
+    quickfix.show(last_output[vim.fn.getcwd()])
+end
 
 local function check_just()
     if vim.fn.executable("just") == 0 then
@@ -194,12 +199,14 @@ local function task_async_runner(request)
     local entry = { args = args, label = task_args, values = request.values, status = "Running" }
     local qf_id
     local workdir = request.workdir
+    local seed = true
+    local refresh = false
     local efm = vim.o.errorformat
     local pending = {}
     local function flush()
         if async_worker ~= worker or #pending == 0 or worker.lookup then return end
         local lines = pending
-        local appended = quickfix.output(qf_id, lines, workdir, efm)
+        local appended = quickfix.output(qf_id, lines, workdir, efm, seed)
         if not appended then
             -- Preserve ordering while we resolve the first file diagnostic.
             worker.lookup = justfile.read(cwd, function(data)
@@ -215,6 +222,8 @@ local function task_async_runner(request)
             end, 1000)
             return
         end
+        if not seed and efm:find("%%[+-]?[CZ]") then refresh = true end
+        if workdir then seed = false end
         pending = {}
         if handle then
             local message = lines[#lines]
@@ -227,6 +236,11 @@ local function task_async_runner(request)
 
     local function on_output(_, data)
         if not data or exiting then return end
+        if config.strip_ansi and data:find("\27", 1, true) then
+            -- Strip OSC strings (including hyperlink targets) and CSI formatting.
+            data = data:gsub("\27%][^\7\27]*\7", ""):gsub("\27%][^\7\27]*\27\\", "")
+            data = data:gsub("\27%[[0-?]*[ -/]*[@-~]", "")
+        end
         table.insert(pending, (data:gsub("%z", "")))
         if #pending == 1 then
             vim.schedule(flush)
@@ -274,7 +288,7 @@ local function task_async_runner(request)
             handle.message = elapsed_str
             handle:finish()
         end
-        quickfix.finish(qf_id, status, elapsed_str)
+        quickfix.finish(qf_id, status, elapsed_str, refresh)
         if config.post_run then
             local ok, err = pcall(config.post_run, code)
             if not ok then util.err(err) end
@@ -307,6 +321,8 @@ local function task_async_runner(request)
     remember(cwd, entry)
     if handle then worker.timer = vim.defer_fn(tick, 1000) end
     qf_id = quickfix.start(task_args, cwd)
+    entry.qf_id = qf_id
+    last_output[cwd] = qf_id
 end
 
 function M.complete(lead, line, pos)
@@ -472,6 +488,10 @@ function M.run_history()
     require("just.ui").pick_task(items, function(item, action)
         if not item or exiting then return end
         local entry = item.entry
+        if action == "output" then
+            quickfix.show(entry.qf_id)
+            return
+        end
         if action == "edit" then
             justfile.read(cwd, ui_request(cwd, buf, function(data)
                 local recipe = justfile.index(data)[entry.args[1]]

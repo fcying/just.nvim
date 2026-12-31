@@ -70,6 +70,11 @@ local function test()
         "    @exit 1",
         "slow seconds:",
         "    @touch ready; exec sleep {{seconds}}",
+        "trace:",
+        [[    @printf '\033[31msrc.c:9: error: first\033[0m\n'; sleep .08; printf '  detail: second\n'; sleep .08; printf '  end: third\n']],
+        "[positional-arguments]",
+        "words +args:",
+        [[    @printf '[%s]\n' "$@"]],
     }, project .. "/justfile")
     fn.writefile({
         '[arg("mode", pattern="debug|release")]',
@@ -95,13 +100,56 @@ local function test()
     run("Just fail", 1)
     local item = assert(vim.tbl_filter(function(q) return q.valid == 1 end, fn.getqflist())[1])
     eq({ project .. "/src.c", 7, 3 }, { api.nvim_buf_get_name(item.bufnr), item.lnum, item.col })
+    eq(-1, fn.bufnr(project .. "/sub/src.c"))
+    local failed_id = fn.getqflist({ id = 0 }).id
+    fn.setqflist({ { text = "unrelated" } }, " ")
+    local unrelated_id = fn.getqflist({ id = 0 }).id
+    vim.cmd("JustOutput")
+    eq(failed_id, fn.getqflist({ id = 0 }).id)
+    eq({ 1 }, exits)
+    vim.cmd("cclose")
     run("JustLast", 1)
+    local newer = fn.getqflist({ id = unrelated_id, items = 0 })
+    eq("unrelated", newer.items[1].text)
+    eq(failed_id, fn.getqflist({ id = failed_id }).id)
     -- Repeated failure must not push the original selection down to position three.
     fn.feedkeys("2\r", "nt")
     run("JustHistory", 0)
     output("hello Ada Lovelace there")
     run("JustLast", 0)
     output("hello Ada Lovelace there")
+
+    local original_efm = vim.o.errorformat
+    vim.o.errorformat = "%E%f:%l: error: %m,%C  detail: %m,%Z  end: %m"
+    vim.cmd("copen | wincmd p")
+    run("Just trace", 0)
+    vim.o.errorformat = original_efm
+    local qf_buf = fn.getqflist({ qfbufnr = 0 }).qfbufnr
+    local rendered = table.concat(api.nvim_buf_get_lines(qf_buf, 0, -1, false), " ")
+    assert(rendered:find("third", 1, true), rendered)
+    vim.cmd("cclose")
+    local report = assert(vim.tbl_filter(function(q) return q.valid == 1 end, fn.getqflist())[1])
+    eq({ project .. "/src.c", 9, "first\nsecond\nthird" },
+        { api.nvim_buf_get_name(report.bufnr), report.lnum, report.text })
+    eq(-1, fn.bufnr(project .. "/sub/src.c"))
+
+    local params = { { name = "args", kind = "plus" } }
+    local words = { "words", "two words", "quoted'word", "", [[a\b]], 'a"b' }
+    local previous = args.previous(params, words)
+    local collected
+    fn.feedkeys("\r", "nt")
+    args.collect("words", params, previous, function(argv) collected = argv end, "edit")
+    eq(words, collected)
+    fn.feedkeys("\r" .. [[one "two words" 'three words' four\ five ""]] .. "\r", "nt")
+    args.collect("words", params, {}, function(argv) collected = argv end)
+    eq({ "words", "one", "two words", "three words", "four five", "" }, collected)
+    params[1].kind = "star"
+    fn.feedkeys("\r", "nt")
+    args.collect("words", params, {}, function(argv) collected = argv end)
+    eq({ "words" }, collected)
+    params[1].pattern = "debug|release"
+    eq({ "release" }, args.complete({ words = { recipe = { parameters = params } } },
+        "r", "Just words debug r", #"Just words debug r"))
 
     edit("greet", "/justfile", 4)
     edit("tools::build", "/tools.just", 2)
@@ -121,6 +169,11 @@ local function test()
 
     setup(0)
     run("Just global", 0)
+    local global_id = fn.getqflist({ id = 0 }).id
+    fn.setqflist({ { text = "another list" } }, " ")
+    vim.cmd("JustOutput")
+    eq(global_id, fn.getqflist({ id = 0 }).id)
+    vim.cmd("cclose")
     vim.cmd("JustLast")
     assert(not just.status().running, "history disabled: JustLast started a task")
     fn.feedkeys("1\r", "nt")

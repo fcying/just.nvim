@@ -8,8 +8,24 @@ local function open()
     vim.api.nvim_set_current_win(win)
 end
 
+function M.show(id)
+    if not id then
+        util.info("No Just output in this directory")
+        return
+    end
+    local list = vim.fn.getqflist({ id = id, nr = 0 })
+    if list.id ~= id or list.nr == 0 then
+        util.warn("This task's output is no longer in quickfix history")
+        return
+    end
+    vim.cmd("silent " .. list.nr .. "chistory")
+    open()
+end
+
 function M.start(label, cwd)
     vim.fn.setqflist({}, " ", {
+        -- Browsing an older run must not truncate newer lists on the next run.
+        nr = "$",
         title = "Just: " .. label,
         items = { { text = "[Just] " .. label }, { text = "[Cwd] " .. cwd } },
     })
@@ -34,32 +50,43 @@ local function append(id, update)
     if follow then vim.cmd("cbottom") end
 end
 
--- Without a known directory, reuse parsed non-file output immediately. Only
--- file diagnostics require recipe metadata and a directory-aware reparse.
-function M.output(id, lines, dir, efm)
-    if not dir then
-        local parsed = vim.fn.getqflist({ lines = lines, efm = efm })
-        for _, item in ipairs(parsed.items) do
-            if item.bufnr ~= 0 then return false end
-        end
-        append(id, { items = parsed.items })
-        return true
+-- A real %f creates a buffer even in getqflist({ lines = ... }). Probe with
+-- %o (a string field) instead. Context-dependent formats need the real parser.
+local function needs_directory(lines, efm)
+    if not efm:find("%f", 1, true) then return false end
+    if efm:find("%%[or]") or efm:find("%%[+-]?[OPQ]") then return true end
+    local probe = efm:gsub("%%[+-]?[DXCZ]", "%%G"):gsub("%%f", "%%o")
+    local parsed = vim.fn.getqflist({ lines = lines, efm = probe })
+    for _, item in ipairs(parsed.items) do
+        if item.valid == 1 or (item.module and item.module ~= "") then return true end
     end
-    if dir == vim.fn.getcwd() then
-        append(id, { lines = lines, efm = efm })
-        return true
+    return false
+end
+
+function M.output(id, lines, dir, efm, seed)
+    if not dir and needs_directory(lines, efm) then return false end
+    -- Feed the real list, not a fresh parser per batch. This keeps multiline
+    -- diagnostics and make's directory stack intact across reads.
+    if seed and dir and dir ~= vim.fn.getcwd() then
+        table.insert(lines, 1, "[Workdir] " .. dir)
+        efm = "%D[Workdir] %f," .. efm
     end
-    -- Seed the quickfix parser's directory stack without changing any window's cwd.
-    table.insert(lines, 1, "JustDirectory " .. dir)
-    local parsed = vim.fn.getqflist({ lines = lines, efm = "%DJustDirectory %f," .. efm })
-    table.remove(parsed.items, 1)
-    append(id, { items = parsed.items })
+    append(id, { lines = lines, efm = efm })
     return true
 end
 
-function M.finish(id, status, message)
+function M.finish(id, status, message, refresh)
     append(id, { items = { { text = "[Just] " .. message } } })
-    if vim.fn.getqflist({ id = 0 }).id ~= id then return end
+    local list = vim.fn.getqflist({ id = 0, nr = 0, winid = 0 })
+    if list.id ~= id then return end
+    if refresh and list.winid ~= 0 then
+        -- Incremental rendering skips previous rows changed by %C and %Z.
+        vim.api.nvim_win_call(list.winid, function()
+            local view = vim.fn.winsaveview()
+            vim.cmd("silent " .. list.nr .. "chistory")
+            vim.fn.winrestview(view)
+        end)
+    end
     if status == "Finished" and config.close_qf_on_success then vim.cmd("cclose") end
     if status ~= "Failed" then return end
     if config.open_qf_on_error and not config.open_qf_on_start then open() end

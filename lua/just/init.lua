@@ -32,6 +32,10 @@ function M.setup(opts)
         complete = task.complete,
         desc = "Edit the active justfile or a recipe definition"
     })
+    vim.api.nvim_create_user_command("JustOutput", task.show_output, {
+        nargs = 0,
+        desc = "Open the latest Just output in this directory"
+    })
     vim.api.nvim_create_user_command("JustHistory", task.run_history, {
         nargs = 0,
         desc = "Repeat a recent task in this directory"

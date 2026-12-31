@@ -112,6 +112,8 @@ local function telescope_picker(pickers, items, on_select, title, preview)
                     end
                 end
                 map({ "i", "n" }, "<C-r>", confirm("defaults"), { nowait = true })
+            else
+                map({ "i", "n" }, "<C-o>", confirm("output"), { nowait = true })
             end
             return true
         end,
@@ -160,6 +162,9 @@ local function snacks_picker(select, items, opts, on_select, preview)
         keys["<C-r>"] = { "just_defaults", mode = { "i", "n" } }
         actions.just_defaults = confirm("defaults")
         close = snacks_preview(opts.snacks, preview)
+    else
+        keys["<C-o>"] = { "just_output", mode = { "i", "n" } }
+        actions.just_output = confirm("output")
     end
     select(items, opts, function(choice)
         if close then close() end

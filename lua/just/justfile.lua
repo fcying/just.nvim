@@ -92,7 +92,10 @@ local function label(item)
         end
     end
     for _, param in ipairs(recipe.parameters) do
-        text = text .. " " .. param.name
+        local marker = ""
+        if param.kind == "star" then marker = "*" end
+        if param.kind == "plus" then marker = "+" end
+        text = text .. " " .. marker .. param.name
         if type(param.default) == "string" then
             text = text .. "=" .. vim.inspect(param.default)
         end
