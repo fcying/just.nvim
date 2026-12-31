@@ -30,7 +30,7 @@ require("just").setup({
     qf_auto_scroll = true,              -- follow output while at the bottom
     jump_to_error = false,              -- jump to the first valid diagnostic on failure
     save_before_run = "none",           -- "none", "current" (normal file) or "all" (:wall)
-    history_limit = 20,                 -- per directory, minimum 1
+    history_limit = 20,                 -- per directory; 0 clears and disables task history
     recent_first = true,                -- sort recently run recipes first
     remember_args = false,              -- prefill previous picker answers
     post_run = nil,                     -- callback function(return_code) triggered after a job finish
@@ -57,16 +57,18 @@ build:
 |`:Just[!] [recipe ...]`|Run Just's default recipe or pass the given arguments. Tab completes public recipes, aliases and simple enum values such as `:Just build re<Tab>`.|
 |`:JustSelect[!]`|Choose a public recipe, then fill in its arguments. With `!`, replace the running task only after confirming all prompts and saving successfully.|
 |`:JustHistory`|Pick a previous run by command, status and duration. Reuse the exact arguments without prompting.|
-|`:JustEdit`|Open the project justfile reported by Just.|
+|`:JustEdit [recipe]`|Open the project justfile, or jump to a public recipe by name, alias or module path (`:JustEdit tools::build`).|
 |`:JustLast[!]`|Repeat the last started task in the current working directory with its original arguments, including expanded file paths. History lasts for this Neovim session.|
-|JustStop|Stop current task.|
+|`:JustStop[!]`|Request termination, or force termination with `!`. Both cancel a queued restart.|
 |JustCreateTemplate|Create template justfile from `justfile_template`.|
 
-Only one task runs at a time. Use `:Just! build` or `:JustLast!` to stop it before starting the next one. A failed save cancels the new run. Stopped tasks report code 130 to `post_run`.
+Only one task runs at a time. `:Just! build`, `:JustLast!` and a confirmed `:JustSelect!` first request termination, then force it after one second if necessary. A failed save cancels the new run. Stopped tasks report code 130 to `post_run`. On Unix, signals target the recipe's process group. Exiting Neovim terminates outstanding jobs without starting queued tasks.
 
 Each run has its own quickfix list. Use `:colder` to see previous output. Move the quickfix cursor up to pause scrolling and press `G` to resume. Failed runs include the exit code.
 
 History is kept in memory per working directory. Repeating a command with the same arguments moves it to the top instead of creating a duplicate. Arguments appear in history and quickfix; avoid passing secrets. `remember_args` uses the most recent run of that recipe if it was started from picker answers. Editor keywords are expanded afresh in `:JustSelect`.
+
+Set `history_limit = 0` to clear stored runs and disable `:JustLast`, `:JustHistory`, recent-first sorting and argument memory. This does not clear quickfix, command-line or external input histories.
 
 Just searches from Neovim's working directory. By default, a missing justfile is an error. Use `:JustCreateTemplate` to create one explicitly.
 
@@ -74,7 +76,15 @@ With Just 1.60+, set `global_justfile = "~/.justfile"` to enable `--global-fallb
 
 Recipe selection and editing run asynchronously. Completion is synchronous. Both the picker and completion need `just --dump --dump-format json` and Neovim 0.10+. `:JustEdit` uses `just --edit` with an external `echo` executable to locate even a broken justfile. Without `echo`, editing requires valid JSON metadata with a `source` field.
 
-The picker shows recipe groups and aliases. Snacks and Telescope preview the selected recipe using `just --show`. Missing optional pickers fall back to `vim.ui.select`.
+The picker shows recipe groups and aliases. Snacks and Telescope reuse each recipe preview until the picker closes. Missing optional pickers fall back to `vim.ui.select`. In Snacks and Telescope:
+
+| Key | `:JustSelect` | `:JustHistory` |
+|-----|---------------|----------------|
+| Enter | Fill in arguments | Repeat the exact invocation |
+| Ctrl-R | Ask only for required arguments, letting Just supply defaults | — |
+| Ctrl-E | Jump to the recipe definition | Edit the selected named recipe's arguments and run it |
+
+For history entries that cannot be represented by one input per parameter (for example, repeated options or multiple recipes), use Enter to rerun the original arguments. Ctrl-E will not silently discard them.
 
 Quickfix resolves relative diagnostics against the selected recipe's directory, including literal `working-directory` settings and `[no-cd]`. For commands with multiple recipes, the first recipe determines the directory. Dynamic working-directory expressions are not evaluated by the plugin.
 
@@ -98,6 +108,14 @@ return ""
 - Parameters named `FILEPATH`, `FILENAME`, `FILEDIR`, `FILEEXT`, `FILENOEXT`, `RELPATH`, `RELDIR`, `CWD`, `TIME`, `DATE`, `USDATE`, `USERNAME`, `OS` or `PCNAME` expand automatically.
 
 
+
+### Tests
+
+From the plugin root, with Neovim, Just 1.60+ and a POSIX shell:
+
+```sh
+PLENARY_PATH=/absolute/path/to/plenary.nvim nvim -u NONE -i NONE -n -l tests/run.lua
+```
 
 ---
 Based on [nxuv/just.nvim](https://github.com/nxuv/just.nvim).

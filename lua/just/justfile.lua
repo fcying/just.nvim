@@ -13,6 +13,28 @@ local function command(args)
     return cmd
 end
 
+-- Track only live asynchronous processes. Cancel scheduled callbacks as well
+-- as subprocesses when Neovim exits.
+local processes = {}
+
+local function spawn(cmd, opts, callback)
+    local process
+    process = vim.system(cmd, opts, vim.schedule_wrap(function(result)
+        if not processes[process] then return end
+        processes[process] = nil
+        callback(result)
+    end))
+    processes[process] = true
+    return process
+end
+
+function M.shutdown()
+    for process in pairs(processes) do
+        processes[process] = nil
+        if not process:is_closing() then process:kill(9) end
+    end
+end
+
 local function decode(result)
     if result.code ~= 0 then return nil, vim.trim(result.stderr) end
     local ok, data = pcall(vim.json.decode, result.stdout, { luanil = { object = true } })
@@ -27,9 +49,9 @@ function M.read(cwd, callback, timeout)
     if not callback then
         return decode(vim.system(cmd, opts):wait())
     end
-    return vim.system(cmd, opts, vim.schedule_wrap(function(result)
+    return spawn(cmd, opts, function(result)
         callback(decode(result))
-    end))
+    end)
 end
 
 function M.edit(cwd, callback)
@@ -42,19 +64,19 @@ function M.edit(cwd, callback)
         end)
     end
     local opts = { cwd = cwd, text = true, env = { VISUAL = echo } }
-    return vim.system(command({ "--edit" }), opts, vim.schedule_wrap(function(result)
+    return spawn(command({ "--edit" }), opts, function(result)
         if result.code ~= 0 then return callback(nil, vim.trim(result.stderr)) end
         callback((result.stdout:gsub("\n$", "")))
-    end))
+    end)
 end
 
 function M.preview(cwd, name, callback)
     local cmd = command({ "--show", name })
-    return vim.system(cmd, { cwd = cwd, text = true }, vim.schedule_wrap(function(result)
+    return spawn(cmd, { cwd = cwd, text = true }, function(result)
         local output = result.stdout
         if result.code ~= 0 then output = result.stderr end
         callback(vim.split(output:gsub("\n$", ""), "\n", { plain = true }))
-    end))
+    end)
 end
 
 local function label(item)

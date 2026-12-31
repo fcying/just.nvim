@@ -2,35 +2,58 @@ local M = {}
 local util = require("just.util")
 local config = require("just.config")
 
--- Killing a process does not retract a callback already queued on the main loop.
 local function preview_requests(preview)
-    local generation, job = 0, nil
-    local function cancel()
-        generation = generation + 1
-        if job then
-            job:kill(15)
-            job = nil
+    local cache, pending = {}, nil
+    local function cancel_unless(item)
+        if pending and pending.item ~= item then
+            -- Killing a process does not retract an already queued callback.
+            local job = pending.job
+            pending = nil
+            if job then job:kill(15) end
         end
     end
 
     local function show(item, render)
-        cancel()
-        local request = generation
-        job = preview(item, function(lines)
-            if request == generation then
-                job = nil
-                render(lines)
-            end
+        cancel_unless(item)
+        if cache[item] then return render(cache[item]) end
+        if pending then
+            -- Telescope can request the same item again in a new buffer.
+            pending.render = render
+            return
+        end
+        local request = { item = item, render = render }
+        pending = request
+        request.job = preview(item, function(lines)
+            if pending ~= request then return end
+            pending = nil
+            if request.render(lines) then cache[item] = lines end
         end)
     end
-    return show, cancel
+
+    local function close()
+        cancel_unless(nil)
+        cache = {}
+    end
+    return show, cancel_unless, close
 end
 
-local function telescope_preview(preview)
-    local show, cancel = preview_requests(preview)
+local function selected(on_select, item, action)
+    if item and action then return on_select(item, action) end
+    return on_select(item)
+end
+
+local function telescope_preview(opts, preview)
+    local show, cancel_unless, close = preview_requests(preview)
     local utils = require("telescope.previewers.utils")
+    -- Filtering to no matches bypasses define_preview.
+    opts.on_complete = {
+        function(picker)
+            local entry = picker:get_selection()
+            cancel_unless(entry and entry.value)
+        end,
+    }
     return require("telescope.previewers").new_buffer_previewer({
-        teardown = cancel,
+        teardown = close,
         define_preview = function(self, entry, status)
             local buf = self.state.bufnr
             show(entry.value, function(lines)
@@ -39,6 +62,7 @@ local function telescope_preview(preview)
                 end
                 vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
                 utils.highlighter(buf, "just")
+                return true
             end)
         end,
     })
@@ -47,6 +71,7 @@ end
 local function telescope_picker(pickers, items, on_select, title, preview)
     local actions = require("telescope.actions")
     local action_state = require("telescope.actions.state")
+    local values = require("telescope.config").values
     local opts = require("telescope.themes").get_dropdown({ prompt_title = title })
     pickers.new(opts, {
         finder = require("telescope.finders").new_table({
@@ -55,31 +80,52 @@ local function telescope_picker(pickers, items, on_select, title, preview)
                 return { value = item, display = item.label, ordinal = item.label }
             end,
         }),
-        sorter = require("telescope.config").values.generic_sorter(),
-        previewer = preview and telescope_preview(preview),
-        attach_mappings = function(bufnr)
+        sorter = values.generic_sorter(),
+        previewer = preview ~= nil and telescope_preview(opts, preview),
+        attach_mappings = function(bufnr, map)
             -- The prompt is wiped on both confirmation and cancellation.
-            local choice
+            local choice, action
             vim.api.nvim_create_autocmd("BufWipeout", {
                 buffer = bufnr,
                 once = true,
                 callback = vim.schedule_wrap(function()
-                    on_select(choice)
+                    selected(on_select, choice, action)
                 end),
             })
-            require("telescope.actions.set").select:replace(function()
-                local entry = action_state.get_selected_entry()
-                choice = entry and entry.value
-                actions.close(bufnr)
-            end)
+            local function confirm(name)
+                return function()
+                    local entry = action_state.get_selected_entry()
+                    choice, action = entry and entry.value, name
+                    actions.close(bufnr)
+                end
+            end
+            require("telescope.actions.set").select:replace(confirm())
+            map({ "i", "n" }, "<C-e>", confirm("edit"), { nowait = true })
+            if preview ~= nil then
+                -- Telescope installs its longer register mappings *after* ours,
+                -- so nowait alone would still leave Ctrl-r waiting for a suffix.
+                for _, mappings in ipairs({ require("telescope.mappings").default_mappings, values.mappings }) do
+                    for mode, keys in pairs(mappings) do
+                        for lhs in pairs(keys) do
+                            if lhs:lower():match("^<c%-r>.") then map(mode, lhs, false) end
+                        end
+                    end
+                end
+                map({ "i", "n" }, "<C-r>", confirm("defaults"), { nowait = true })
+            end
             return true
         end,
     }):find()
 end
 
-local function snacks_preview(preview)
-    local show, cancel = preview_requests(preview)
-    local function render(ctx)
+local function snacks_preview(opts, preview)
+    local show, cancel_unless, close = preview_requests(preview)
+    -- Snacks' select preset hides the preview window.
+    opts.layout = { preset = "default" }
+    opts.on_change = function(_, item)
+        cancel_unless(item and item.item)
+    end
+    opts.preview = function(ctx)
         ctx.preview:reset()
         show(ctx.item.item, function(lines)
             if ctx.picker.closed or not ctx.preview.win:valid() or ctx.picker:current() ~= ctx.item then
@@ -87,10 +133,38 @@ local function snacks_preview(preview)
             end
             ctx.preview:set_lines(lines)
             ctx.preview:highlight({ ft = "just" })
+            return true
         end)
     end
-    -- Snacks' select preset hides the preview window.
-    return { layout = { preset = "default" }, preview = render }, cancel
+    return close
+end
+
+local function snacks_picker(select, items, opts, on_select, preview)
+    local action, close
+    local function confirm(name)
+        return function(picker)
+            -- Let Snacks.select own both closing and the single choice callback.
+            if picker.closed then return end
+            action = name
+            picker:action("confirm")
+        end
+    end
+    local keys = { ["<C-e>"] = { "just_edit", mode = { "i", "n" } } }
+    local actions = { just_edit = confirm("edit") }
+    opts.snacks = {
+        actions = actions,
+        win = { input = { keys = keys }, list = { keys = keys } },
+    }
+    if preview ~= nil then
+        -- Snacks.win maps shorter keys last with nowait, ahead of <C-r> chords.
+        keys["<C-r>"] = { "just_defaults", mode = { "i", "n" } }
+        actions.just_defaults = confirm("defaults")
+        close = snacks_preview(opts.snacks, preview)
+    end
+    select(items, opts, function(choice)
+        if close then close() end
+        selected(on_select, choice, action)
+    end)
 end
 
 local function label(item)
@@ -121,14 +195,10 @@ function M.pick_task(items, on_select, title, preview)
     end
 
     local opts = { prompt = title, format_item = label }
-    local cancel
-    if preview and snacks and select == snacks.select then
-        opts.snacks, cancel = snacks_preview(preview)
+    if snacks and select == snacks.select then
+        return snacks_picker(select, items, opts, on_select, preview)
     end
     select(items, opts, function(choice)
-        if cancel then
-            cancel()
-        end
         on_select(choice)
     end)
 end

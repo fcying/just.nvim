@@ -11,6 +11,11 @@ function M.setup(opts)
     require("just.util").setup()
 
     local task = require("just.task")
+    task.setup()
+    vim.api.nvim_create_autocmd("VimLeavePre", {
+        group = vim.api.nvim_create_augroup("JustNvim", { clear = true }),
+        callback = task.shutdown,
+    })
     vim.api.nvim_create_user_command("Just", task.run_task, {
         nargs = "*",
         bang = true,
@@ -23,8 +28,9 @@ function M.setup(opts)
         desc = "Open task picker"
     })
     vim.api.nvim_create_user_command("JustEdit", task.edit_justfile, {
-        nargs = 0,
-        desc = "Edit the active justfile"
+        nargs = "?",
+        complete = task.complete,
+        desc = "Edit the active justfile or a recipe definition"
     })
     vim.api.nvim_create_user_command("JustHistory", task.run_history, {
         nargs = 0,
@@ -37,7 +43,8 @@ function M.setup(opts)
     })
     vim.api.nvim_create_user_command("JustStop", task.stop_current_task, {
         nargs = 0,
-        desc = "Stops current task"
+        bang = true,
+        desc = "Stop the current task, or force it to exit with !"
     })
     vim.api.nvim_create_user_command("JustCreateTemplate", task.add_task_template, {
         nargs = 0,

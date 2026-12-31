@@ -35,7 +35,7 @@ local function flag(param)
     return param.flag or param.value ~= nil
 end
 
-local function argument_at(params, words)
+local function argument_at(params, words, previous)
     local positionals, options = {}, {}
     for _, param in ipairs(params) do
         if param.long then options["--" .. param.long] = param end
@@ -46,23 +46,50 @@ local function argument_at(params, words)
     for i = 2, #words do
         local word = words[i]
         local opt = options[word]
+        local key, value = word:match("^(%-[^=]+)=(.*)$")
+        local param
         if pending then
+            param, value = pending, word
             pending = nil
         elseif word == "--" then
+            if previous then return nil, false end
             options = {}
         elseif opt then
-            if not flag(opt) then pending = opt end
-        elseif not options[word:match("^(%-[^=]+)=")] then
+            if flag(opt) then
+                param, value = opt, "Yes"
+            else
+                pending = opt
+            end
+        elseif options[key] then
+            param = options[key]
+        else
+            param, value = positionals[index], word
+            if not param then return nil, false end
             index = index + 1
         end
+        if previous and param then
+            -- The form has one input per parameter; never collapse repeated options.
+            if previous[param.name] ~= nil then return nil, false end
+            previous[param.name] = value
+        end
     end
-    return pending or positionals[index]
+    return pending or positionals[index], pending == nil
+end
+
+function M.previous(params, args)
+    local previous = {}
+    local _, editable = argument_at(params, args, previous)
+    if editable then return previous end
 end
 
 function M.complete(index, lead, line, pos)
     local prefix = line:sub(1, pos - #lead)
     local rest = prefix:match("%f[%a]Just!?%s+(.*)$")
-    if not rest then return {} end
+    if not rest then
+        rest = prefix:match("%f[%a]JustEdit%s+$")
+        if not rest then return {} end
+        rest = ""
+    end
     -- Escaped spaces in fargs do not start a new positional argument.
     rest = rest:gsub("\\\\", "_"):gsub("\\%s", "_")
     local words = vim.split(rest, "%s+", { trimempty = true })
@@ -84,7 +111,7 @@ function M.complete(index, lead, line, pos)
     return matches
 end
 
-function M.collect(name, parameters, previous, done)
+function M.collect(name, parameters, previous, done, action)
     local args, values = { name }, {}
     local function next_arg(index, retry)
         local param = parameters[index]
@@ -97,6 +124,11 @@ function M.collect(name, parameters, previous, done)
             option = "--" .. param.long
         elseif param.short then
             option = "-" .. param.short
+        end
+        -- Omit optional arguments entirely so Just evaluates dynamic defaults.
+        if action == "defaults" and (param.default ~= nil or param.kind == "star") then
+            next_arg(index + 1)
+            return
         end
         local prompt = ("Just: %s [%d/%d] %s"):format(name, index, #parameters, option or param.name)
         local remembered = previous[param.name]
@@ -139,7 +171,7 @@ function M.collect(name, parameters, previous, done)
         end
 
         local expanded = keyword(param.name)
-        if not retry and expanded and expanded ~= "" then
+        if action ~= "edit" and not retry and expanded and expanded ~= "" then
             accept(expanded)
             return
         end

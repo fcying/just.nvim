@@ -17,6 +17,17 @@ local function check_just()
 end
 
 local pending_ui
+local exiting = false
+
+function M.setup()
+    if config.history_limit <= 0 then
+        history = {}
+        return
+    end
+    for _, entries in pairs(history) do
+        while #entries > config.history_limit do table.remove(entries) end
+    end
+end
 
 -- Ignore results if the user has since changed context or opened another picker.
 local function ui_request(cwd, buf, callback)
@@ -34,11 +45,42 @@ local function ui_request(cwd, buf, callback)
     end
 end
 
-function M.edit_justfile()
+local function open_recipe(item)
+    local path = item.module.source
+    if not path then
+        util.err("Just did not report a justfile path")
+        return
+    end
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+    local name = item.recipe.name
+    for i, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+        local candidate = line:match("^@?([^%s:]+)[%s:]")
+        if candidate == name and not line:match("^[^%s:]+%s*:=") then
+            vim.api.nvim_win_set_cursor(0, { i, 0 })
+            vim.cmd("normal! zvzz")
+            return
+        end
+    end
+    util.warn("No definition for " .. item.name .. " in " .. path)
+end
+
+function M.edit_justfile(opts)
     local available = check_just()
     if not available then return end
     local cwd = vim.fn.getcwd()
     local buf = vim.api.nvim_get_current_buf()
+    local name = opts and opts.args
+    if name and name ~= "" then
+        justfile.read(cwd, ui_request(cwd, buf, function(data)
+            local item = justfile.index(data)[name]
+            if not item then
+                util.warn("Unknown recipe: " .. name)
+                return
+            end
+            open_recipe(item)
+        end))
+        return
+    end
     justfile.edit(cwd, ui_request(cwd, buf, function(path)
         vim.cmd("edit " .. vim.fn.fnameescape(path))
     end))
@@ -69,6 +111,7 @@ local function task_label(args)
 end
 
 local function remember(cwd, entry)
+    if config.history_limit <= 0 then return end
     local entries = history[cwd] or {}
     history[cwd] = entries
     for i, old in ipairs(entries) do
@@ -78,13 +121,50 @@ local function remember(cwd, entry)
         end
     end
     table.insert(entries, 1, entry)
-    if #entries > math.max(1, config.history_limit) then
+    if #entries > config.history_limit then
         table.remove(entries)
     end
 end
 
 local function report_busy()
     util.warn(("Running %s. Use :Just! or :JustSelect! to replace it."):format(async_worker.label))
+end
+
+local function signal_worker(worker, signal)
+    local job = worker.job
+    if job.is_shutdown or worker.exit then return true end
+    -- On Unix the detached job leads its own process group, including recipe shells.
+    local pid = job.pid
+    if job.detached then pid = -pid end
+    local result, err, name = vim.loop.kill(pid, signal)
+    if not result and name ~= "ESRCH" then
+        util.err("Failed to stop task: " .. err)
+        return false
+    end
+    return true
+end
+
+local function cancel_escalation(worker)
+    local timer = worker.escalation
+    worker.escalation = nil
+    if timer and not timer:is_closing() then timer:close() end
+end
+
+local function release_worker(worker)
+    async_worker = nil
+    if worker.timer and not worker.timer:is_closing() then worker.timer:close() end
+    cancel_escalation(worker)
+end
+
+function M.shutdown()
+    exiting = true
+    pending_ui = nil
+    justfile.shutdown()
+    local worker = async_worker
+    if not worker then return end
+    worker.restart = nil
+    signal_worker(worker, "sigkill")
+    release_worker(worker)
 end
 
 local function task_async_runner(request)
@@ -117,10 +197,25 @@ local function task_async_runner(request)
     local efm = vim.o.errorformat
     local pending = {}
     local function flush()
-        if not workdir or #pending == 0 then return end
+        if async_worker ~= worker or #pending == 0 or worker.lookup then return end
         local lines = pending
+        local appended = quickfix.output(qf_id, lines, workdir, efm)
+        if not appended then
+            -- Preserve ordering while we resolve the first file diagnostic.
+            worker.lookup = justfile.read(cwd, function(data)
+                if async_worker ~= worker then return end
+                worker.lookup = nil
+                workdir = cwd
+                if data then workdir = justfile.run_directory(data, args[1], cwd) end
+                if worker.exit then
+                    worker.exit()
+                else
+                    flush()
+                end
+            end, 1000)
+            return
+        end
         pending = {}
-        quickfix.output(qf_id, lines, workdir, efm)
         if handle then
             local message = lines[#lines]
             if vim.fn.strchars(message) > config.message_limit then
@@ -131,7 +226,7 @@ local function task_async_runner(request)
     end
 
     local function on_output(_, data)
-        if not data then return end
+        if not data or exiting then return end
         table.insert(pending, (data:gsub("%z", "")))
         if #pending == 1 then
             vim.schedule(flush)
@@ -144,17 +239,21 @@ local function task_async_runner(request)
     local function tick()
         if async_worker ~= worker then return end
         handle.title = ("%s (%.0fs)"):format(task_args, elapsed())
-        vim.defer_fn(tick, 1000)
+        worker.timer = vim.defer_fn(tick, 1000)
     end
 
     local function finish(code, signal)
-        if not workdir and #pending > 0 and not worker.stopped then
+        if async_worker ~= worker then return end
+        if worker.stopped then
+            workdir = workdir or cwd
+            worker.lookup = nil
+        end
+        flush()
+        if worker.lookup then
             worker.exit = function() finish(code, signal) end
             return
         end
-        workdir = workdir or cwd
-        flush()
-        async_worker = nil
+        release_worker(worker)
         local status = "Finished"
         if worker.stopped then
             status = "Stopped"
@@ -180,9 +279,7 @@ local function task_async_runner(request)
             local ok, err = pcall(config.post_run, code)
             if not ok then util.err(err) end
         end
-        if worker.restart then
-            worker.restart()
-        end
+        if worker.restart and not exiting then worker.restart() end
     end
 
     worker.job = require("plenary.job"):new({
@@ -202,28 +299,14 @@ local function task_async_runner(request)
     async_worker = worker
     local ok, msg = pcall(function() worker.job:start() end)
     if not ok then
-        async_worker = nil
+        release_worker(worker)
         if handle then handle:finish() end
         util.err("Failed to start job: " .. msg)
         return
     end
     remember(cwd, entry)
-    if handle then vim.defer_fn(tick, 1000) end
+    if handle then worker.timer = vim.defer_fn(tick, 1000) end
     qf_id = quickfix.start(task_args, cwd)
-    if not workdir then
-        -- Directory hints must not block output or keep a completed job alive indefinitely.
-        local directory_timeout_ms = 1000
-        justfile.read(cwd, function(data)
-            if async_worker ~= worker then return end
-            workdir = cwd
-            if data then workdir = justfile.run_directory(data, args[1], cwd) end
-            if worker.exit then
-                worker.exit()
-            else
-                flush()
-            end
-        end, directory_timeout_ms)
-    end
 end
 
 function M.complete(lead, line, pos)
@@ -255,8 +338,12 @@ local function pick_recipe(data, cwd, buf, replace_target)
         end
         return a.name < b.name
     end)
-    require("just.ui").pick_task(items, function(item)
-        if not item then return end
+    require("just.ui").pick_task(items, function(item, action)
+        if not item or exiting then return end
+        if action == "edit" then
+            open_recipe(item)
+            return
+        end
         local previous = {}
         if config.remember_args and recent[item] then
             previous = recent[item].values or {}
@@ -268,7 +355,7 @@ local function pick_recipe(data, cwd, buf, replace_target)
                 fargs = args, bang = replace, cwd = cwd, buf = buf, values = values,
                 workdir = justfile.directory(item.module, item.recipe, cwd),
             })
-        end)
+        end, action)
     end, "Just Tasks", function(item, callback)
         return justfile.preview(cwd, item.name, callback)
     end)
@@ -290,31 +377,36 @@ function M.run_select_task(opts)
     end))
 end
 
-local function stop_worker(restart)
+local function stop_worker(restart, force)
     local worker = async_worker
     if not worker then
         util.warn("No running task to stop.")
         return
     end
-    if not worker.stopped and not worker.exit then
-        local job = worker.job
-        -- On Unix the detached job leads its own process group, including recipe shells.
-        local pid = job.pid
-        if job.detached then
-            pid = -pid
-        end
-        local result, err, name = vim.loop.kill(pid, "sigterm")
-        if not result and name ~= "ESRCH" then
-            util.err("Failed to stop task: " .. err)
-            return
-        end
+    if not worker.stopped or force then
+        local signal = "sigterm"
+        if force then signal = "sigkill" end
+        local sent = signal_worker(worker, signal)
+        if not sent then return end
         worker.stopped = true
     end
     worker.restart = restart
+    if not restart then
+        cancel_escalation(worker)
+    elseif not worker.escalation then
+        local timer
+        timer = vim.defer_fn(function()
+            if async_worker == worker and worker.escalation == timer then
+                worker.escalation = nil
+                signal_worker(worker, "sigkill")
+            end
+        end, 1000)
+        worker.escalation = timer
+    end
 end
 
-function M.stop_current_task()
-    stop_worker()
+function M.stop_current_task(opts)
+    stop_worker(nil, opts and opts.bang)
 end
 
 local function save_buffers(buf)
@@ -326,6 +418,7 @@ local function save_buffers(buf)
 end
 
 function M.run_task(request)
+    if exiting then return end
     if async_worker and not request.bang then
         report_busy()
         return
@@ -376,9 +469,31 @@ function M.run_history()
         local label = ("%s    %s    %.2fs"):format(entry.label, entry.status, entry.elapsed)
         table.insert(items, { label = label, entry = entry })
     end
-    require("just.ui").pick_task(items, function(item)
-        if not item then return end
+    require("just.ui").pick_task(items, function(item, action)
+        if not item or exiting then return end
         local entry = item.entry
+        if action == "edit" then
+            justfile.read(cwd, ui_request(cwd, buf, function(data)
+                local recipe = justfile.index(data)[entry.args[1]]
+                if not recipe then
+                    util.warn("Select a named recipe to edit arguments")
+                    return
+                end
+                local params = recipe.recipe.parameters
+                local previous = arguments.previous(params, entry.args)
+                if not previous then
+                    util.warn("Cannot edit this invocation without losing arguments. Use Enter to rerun it unchanged.")
+                    return
+                end
+                arguments.collect(entry.args[1], params, previous, function(args, values)
+                    M.run_task({
+                        fargs = args, values = values, cwd = cwd, buf = buf,
+                        workdir = justfile.directory(recipe.module, recipe.recipe, cwd),
+                    })
+                end, "edit")
+            end))
+            return
+        end
         M.run_task({ fargs = entry.args, values = entry.values, cwd = cwd, buf = buf })
     end, "Just History")
 end

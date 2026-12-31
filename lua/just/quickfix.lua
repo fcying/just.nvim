@@ -34,16 +34,27 @@ local function append(id, update)
     if follow then vim.cmd("cbottom") end
 end
 
+-- Without a known directory, reuse parsed non-file output immediately. Only
+-- file diagnostics require recipe metadata and a directory-aware reparse.
 function M.output(id, lines, dir, efm)
+    if not dir then
+        local parsed = vim.fn.getqflist({ lines = lines, efm = efm })
+        for _, item in ipairs(parsed.items) do
+            if item.bufnr ~= 0 then return false end
+        end
+        append(id, { items = parsed.items })
+        return true
+    end
     if dir == vim.fn.getcwd() then
         append(id, { lines = lines, efm = efm })
-        return
+        return true
     end
     -- Seed the quickfix parser's directory stack without changing any window's cwd.
     table.insert(lines, 1, "JustDirectory " .. dir)
     local parsed = vim.fn.getqflist({ lines = lines, efm = "%DJustDirectory %f," .. efm })
     table.remove(parsed.items, 1)
     append(id, { items = parsed.items })
+    return true
 end
 
 function M.finish(id, status, message)
