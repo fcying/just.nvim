@@ -1,0 +1,180 @@
+local M = {}
+
+local keyword_map = {
+    FILEPATH = "%:p", FILENAME = "%:t", FILEDIR = "%:p:h", FILEEXT = "%:e",
+    FILENOEXT = "%:t:r", RELPATH = "%", RELDIR = "%:h",
+}
+
+local function keyword(name)
+    if keyword_map[name] then return vim.fn.expand(keyword_map[name]) end
+    if name == "CWD" then return vim.fn.getcwd() end
+    if name == "TIME" then return os.date("%H:%M:%S") end
+    if name == "DATE" then return os.date("%d/%m/%Y") end
+    if name == "USDATE" then return os.date("%m/%d/%Y") end
+    if name == "USERNAME" then return os.getenv("USER") or "unknown" end
+    if name == "OS" then return vim.loop.os_uname().sysname end
+    if name == "PCNAME" then return vim.loop.os_uname().nodename end
+end
+
+local function pattern_for(param)
+    if type(param.pattern) == "table" then return param.pattern[1] end
+    return param.pattern
+end
+
+-- Leave general regular expressions to Just.
+local function choices_for(pattern)
+    if not pattern or not pattern:find("|", 1, true) then return end
+    local choices = vim.split(pattern, "|", { plain = true })
+    for _, value in ipairs(choices) do
+        if not value:match("^[%w_%-]+$") then return end
+    end
+    return choices
+end
+
+local function flag(param)
+    return param.flag or param.value ~= nil
+end
+
+local function argument_at(params, words)
+    local positionals, options = {}, {}
+    for _, param in ipairs(params) do
+        if param.long then options["--" .. param.long] = param end
+        if param.short then options["-" .. param.short] = param end
+        if not param.long and not param.short then table.insert(positionals, param) end
+    end
+    local index, pending = 1, nil
+    for i = 2, #words do
+        local word = words[i]
+        local opt = options[word]
+        if pending then
+            pending = nil
+        elseif word == "--" then
+            options = {}
+        elseif opt then
+            if not flag(opt) then pending = opt end
+        elseif not options[word:match("^(%-[^=]+)=")] then
+            index = index + 1
+        end
+    end
+    return pending or positionals[index]
+end
+
+function M.complete(index, lead, line, pos)
+    local prefix = line:sub(1, pos - #lead)
+    local rest = prefix:match("%f[%a]Just!?%s+(.*)$")
+    if not rest then return {} end
+    -- Escaped spaces in fargs do not start a new positional argument.
+    rest = rest:gsub("\\\\", "_"):gsub("\\%s", "_")
+    local words = vim.split(rest, "%s+", { trimempty = true })
+    local matches = {}
+    if #words == 0 then
+        for name in pairs(index) do
+            if vim.startswith(name, lead) then table.insert(matches, name) end
+        end
+    else
+        local item = index[words[1]]
+        if not item then return matches end
+        local param = argument_at(item.recipe.parameters, words)
+        if not param then return matches end
+        for _, value in ipairs(choices_for(pattern_for(param)) or {}) do
+            if vim.startswith(value, lead) then table.insert(matches, value) end
+        end
+    end
+    table.sort(matches)
+    return matches
+end
+
+function M.collect(name, parameters, previous, done)
+    local args, values = { name }, {}
+    local function next_arg(index, retry)
+        local param = parameters[index]
+        if not param then
+            done(args, values)
+            return
+        end
+        local option
+        if param.long then
+            option = "--" .. param.long
+        elseif param.short then
+            option = "-" .. param.short
+        end
+        local prompt = ("Just: %s [%d/%d] %s"):format(name, index, #parameters, option or param.name)
+        local remembered = previous[param.name]
+        local pattern = pattern_for(param)
+        if param.help then prompt = prompt .. " (" .. param.help .. ")" end
+        if option and flag(param) then
+            local flags = { "No", "Yes" }
+            if remembered == "Yes" then flags = { "Yes", "No" } end
+            vim.ui.select(flags, { prompt = prompt }, function(choice)
+                if not choice then return end
+                values[param.name] = choice
+                if choice == "Yes" then table.insert(args, option) end
+                next_arg(index + 1)
+            end)
+            return
+        end
+
+        local function accept(value)
+            if value == nil then return end
+            if value == "" and (type(param.default) == "table" or param.kind == "star") then
+                if option then
+                    next_arg(index + 1)
+                else
+                    done(args, values)
+                end
+                return
+            end
+            if value == "" and param.default == nil then
+                next_arg(index, "required")
+                return
+            end
+            if (pattern == "[0-9]+" or pattern == "\\d+") and not value:match("^%d+$") then
+                next_arg(index, "digits only")
+                return
+            end
+            values[param.name] = value
+            if option then table.insert(args, option) end
+            table.insert(args, value)
+            next_arg(index + 1)
+        end
+
+        local expanded = keyword(param.name)
+        if not retry and expanded and expanded ~= "" then
+            accept(expanded)
+            return
+        end
+        local choices = choices_for(pattern)
+        if choices then
+            local first = param.default
+            if remembered and vim.tbl_contains(choices, remembered) then first = remembered end
+            for i, choice in ipairs(choices) do
+                if choice == first then
+                    table.remove(choices, i)
+                    table.insert(choices, 1, choice)
+                    break
+                end
+            end
+            vim.ui.select(choices, {
+                prompt = prompt,
+                format_item = function(choice)
+                    if choice == param.default then return choice .. " (default)" end
+                    if choice == remembered then return choice .. " (last)" end
+                    return choice
+                end,
+            }, accept)
+            return
+        end
+        local initial = remembered or ""
+        if retry then
+            prompt = prompt .. " [" .. retry .. "]"
+        elseif type(param.default) == "string" then
+            initial = remembered or param.default
+        elseif param.default ~= nil then
+            prompt = prompt .. " [empty: use Just defaults]"
+        end
+        vim.ui.input({ prompt = prompt .. ": ", default = initial }, accept)
+    end
+    next_arg(1)
+end
+
+return M

@@ -1,342 +1,386 @@
 local M = {}
 local config = require("just.config").config
 local util = require("just.util")
+local justfile = require("just.justfile")
+local arguments = require("just.args")
+local quickfix = require("just.quickfix")
 
 local async_worker = nil
-local jf_cache = nil
-local cwd_cache = nil
+local history = {}
 
-local function probe_justfile()
+local function check_just()
+    if vim.fn.executable("just") == 0 then
+        util.err("Just executable not found on PATH")
+        return false
+    end
+    return true
+end
+
+local pending_ui
+
+-- Ignore results if the user has since changed context or opened another picker.
+local function ui_request(cwd, buf, callback)
+    local token = {}
+    pending_ui = token
+    return function(result, err)
+        if pending_ui ~= token then return end
+        pending_ui = nil
+        if vim.fn.getcwd() ~= cwd or vim.api.nvim_get_current_buf() ~= buf then return end
+        if not result then
+            util.err(err)
+            return
+        end
+        callback(result)
+    end
+end
+
+function M.edit_justfile()
+    local available = check_just()
+    if not available then return end
     local cwd = vim.fn.getcwd()
-    local err_msg = ""
-
-    -- cwd changed
-    if cwd_cache ~= cwd then
-        jf_cache = nil
-        cwd_cache = cwd
-    end
-
-    if jf_cache ~= nil then
-        return jf_cache, ""
-    end
-
-    local output = vim.fn.system({ "just", "-l" })
-    if vim.v.shell_error == 0 then
-        jf_cache = { use_global = false }
-        return jf_cache, ""
-    else
-        err_msg = vim.trim(output)
-        if not err_msg:match("No justfile found") then
-            return nil, err_msg
-        end
-    end
-
-    if config.global_justfile and vim.loop.fs_stat(config.global_justfile) then
-        output = vim.fn.system({ "just", "-f", config.global_justfile, "-l" })
-        if vim.v.shell_error == 0 then
-            jf_cache = { use_global = true }
-            return jf_cache, ""
-        else
-            return nil, vim.trim(output)
-        end
-    end
-
-    return nil, err_msg
+    local buf = vim.api.nvim_get_current_buf()
+    justfile.edit(cwd, ui_request(cwd, buf, function(path)
+        vim.cmd("edit " .. vim.fn.fnameescape(path))
+    end))
 end
 
-local function build_just_cmd(jf, args)
-    local cmd = { "just" }
-    if jf.use_global then
-        table.insert(cmd, "-f")
-        table.insert(cmd, config.global_justfile)
-    end
-    vim.list_extend(cmd, args)
-    return cmd
-end
-
-local function run_just(args)
-    local jf, err = probe_justfile()
-    if not jf then
-        return err, 1
-    end
-
-    local cmd = build_just_cmd(jf, args)
-    local output = vim.fn.system(cmd)
-    if vim.v.shell_error ~= 0 then
-        return vim.trim(output), 1
-    end
-    return vim.trim(output), 0
-end
-
-local keyword_map = {
-    FILEPATH = "%:p",
-    FILENAME = "%:t",
-    FILEDIR = "%:p:h",
-    FILEEXT = "%:e",
-    FILENOEXT = "%:t:r",
-    CWD = "cwd",
-    RELPATH = "%",
-    RELDIR = "%:h",
-}
-
-local function check_keyword_arg(arg)
-    local key = keyword_map[arg]
-    if key then
-        return key == "cwd" and vim.fn.getcwd() or vim.fn.expand(key)
-    elseif arg == "TIME" then
-        return os.date("%H:%M:%S")
-    elseif arg == "DATE" then
-        return os.date("%d/%m/%Y")
-    elseif arg == "USDATE" then
-        return os.date("%m/%d/%Y")
-    elseif arg == "USERNAME" then
-        return os.getenv("USER") or "unknown"
-    elseif arg == "OS" then
-        return vim.loop.os_uname().sysname
-    elseif arg == "PCNAME" then
-        return vim.loop.os_uname().nodename
-    end
-    return " "
-end
-
-local function get_task_args(task_name)
-    local task_info, ret = run_just({ "-s", task_name })
-    if ret ~= 0 then
-        util.err(task_info)
-        return { args = {}, all = false, fail = true }
-    end
-
-    local lines = util.split(task_info, "\n")
-    local useful = {}
-
-    -- remove unused line
-    for _, line in ipairs(lines) do
-        if not (line:match("^#")
-                or line:match("^alias")
-                or line:match("^%[.+%]$"))
-        then
-            table.insert(useful, line)
-        end
-    end
-
-    local signature = useful[1] and useful[1]:match("^[^:]+") or ""
-    local parts = util.split(signature, " ")
-    table.remove(parts, 1)
-
-    if #parts == 0 then
-        return { args = {}, all = true, fail = false }
-    end
-
-    local out_args = {}
-    for _, arg in ipairs(parts) do
-        local keyword = check_keyword_arg(arg)
-        local name, default = arg:match("^(.-)=%((.-)%)$")
-        if not name then
-            name, default = arg:match("^(.-)=(.*)$")
-        end
-
-        -- remove ""
-        if default and default:match('^".*"$') then
-            default = default:sub(2, -2)
-        end
-
-        if keyword == " " then
-            local prompt = name or arg
-            local initial = default or ""
-            local input_val = vim.fn.input(prompt .. ": ", initial)
-            if input_val == "" then
-                util.err(("Argument '%s' is required"):format(prompt))
-                return { args = {}, all = false, fail = true }
-            end
-            -- table.insert(out_args, ("%s=%s"):format(prompt, input_val))
-            table.insert(out_args, ("%s"):format(input_val))
-        else
-            -- table.insert(out_args, ("%s=%s"):format(name or arg, default or keyword))
-            table.insert(out_args, ("%s"):format(default or keyword))
-        end
-    end
-
+function M.status()
+    if not async_worker then return { running = false } end
+    local worker = async_worker
     return {
-        args = out_args,
-        all = #out_args == #parts,
-        fail = false,
+        running = true,
+        task = worker.args[1] or "(default)",
+        args = vim.list_slice(worker.args, 2),
+        elapsed = (vim.loop.hrtime() - worker.start_time) / 1e9,
     }
 end
 
-local function task_async_runner(args)
+local function task_label(args)
+    if #args == 0 then return "(default)" end
+    local parts = {}
+    for i, arg in ipairs(args) do
+        if arg == "" or arg:find('[%s"]') then
+            parts[i] = vim.inspect(arg)
+        else
+            parts[i] = arg
+        end
+    end
+    return table.concat(parts, " ")
+end
+
+local function remember(cwd, entry)
+    local entries = history[cwd] or {}
+    history[cwd] = entries
+    for i, old in ipairs(entries) do
+        if vim.deep_equal(old.args, entry.args) then
+            table.remove(entries, i)
+            break
+        end
+    end
+    table.insert(entries, 1, entry)
+    if #entries > math.max(1, config.history_limit) then
+        table.remove(entries)
+    end
+end
+
+local function report_busy()
+    util.warn(("Running %s. Use :Just! or :JustSelect! to replace it."):format(async_worker.label))
+end
+
+local function task_async_runner(request)
     if async_worker then
-        util.err("A task is already running")
+        report_busy()
         return
     end
-
-    local jf, err = probe_justfile()
-    if not jf then
-        util.err(err)
+    local cwd = vim.fn.getcwd()
+    if cwd ~= request.cwd then
+        util.warn("Directory changed, run the task again")
         return
     end
-
-    local task_args = table.concat(args, " ")
-    local cmd = build_just_cmd(jf, args)
+    local args = request.fargs
+    local task_args = task_label(args)
     local handle = nil
     local fidget = util.try_require("fidget")
     if fidget then
         handle = fidget.progress.handle.create({
-            title = "",
-            message = ("Starting task \"%s\""):format(task_args),
+            title = task_args,
+            message = "Starting",
             lsp_client = { name = "Just" },
             percentage = 0,
         })
     end
 
-    if config.open_qf_on_start then
-        vim.cmd("copen")
-        vim.cmd("wincmd p")
+    local worker = { label = task_args, args = args, start_time = vim.loop.hrtime() }
+    local entry = { args = args, label = task_args, values = request.values, status = "Running" }
+    local qf_id
+    local workdir = request.workdir
+    local efm = vim.o.errorformat
+    local pending = {}
+    local function flush()
+        if not workdir or #pending == 0 then return end
+        local lines = pending
+        pending = {}
+        quickfix.output(qf_id, lines, workdir, efm)
+        if handle then
+            local message = lines[#lines]
+            if vim.fn.strchars(message) > config.message_limit then
+                message = vim.fn.strcharpart(message, 0, config.message_limit) .. "..."
+            end
+            handle.message = message
+        end
     end
 
-    local function append_qf_data(data)
-        if async_worker == nil then
+    local function on_output(_, data)
+        if not data then return end
+        table.insert(pending, (data:gsub("%z", "")))
+        if #pending == 1 then
+            vim.schedule(flush)
+        end
+    end
+
+    local function elapsed()
+        return (vim.loop.hrtime() - worker.start_time) / 1e9
+    end
+    local function tick()
+        if async_worker ~= worker then return end
+        handle.title = ("%s (%.0fs)"):format(task_args, elapsed())
+        vim.defer_fn(tick, 1000)
+    end
+
+    local function finish(code, signal)
+        if not workdir and #pending > 0 and not worker.stopped then
+            worker.exit = function() finish(code, signal) end
             return
         end
-
-        if not data or data == "" then
-            data = " "
+        workdir = workdir or cwd
+        flush()
+        async_worker = nil
+        local status = "Finished"
+        if worker.stopped then
+            status = "Stopped"
+            code = 130
+        elseif signal and signal ~= 0 then
+            status = "Failed"
+            code = 128 + signal
+        elseif code ~= 0 then
+            status = "Failed"
         end
-
-        -- clean up special characters
-        data = data:gsub("'", "''")
-        data = data:gsub("%z", "")
-
-        -- Append using :caddexpr (preserves error parsing)
-        vim.cmd(string.format([=[caddexpr '%s']=], data))
-
-        if #data > config.message_limit then
-            data = string.format("%s...", data:sub(1, config.message_limit))
+        entry.status = status
+        entry.elapsed = elapsed()
+        if status == "Failed" then
+            entry.status = ("Failed (exit code: %d)"):format(code)
         end
-
+        local elapsed_str = ("%s in %.2fs"):format(entry.status, entry.elapsed)
         if handle then
-            handle.message = data
+            handle.message = elapsed_str
+            handle:finish()
         end
-        vim.cmd("cbottom")
+        quickfix.finish(qf_id, status, elapsed_str)
+        if config.post_run then
+            local ok, err = pcall(config.post_run, code)
+            if not ok then util.err(err) end
+        end
+        if worker.restart then
+            worker.restart()
+        end
     end
 
-    local start_time = vim.loop.hrtime()
-    async_worker = require("plenary.job"):new({
-        command = cmd[1],
-        args = vim.list_slice(cmd, 2),
-        cwd = vim.fn.getcwd(),
+    worker.job = require("plenary.job"):new({
+        command = "just",
+        args = justfile.args(args),
+        cwd = cwd,
         env = vim.fn.environ(),
-
-        on_stdout = function(_, data)
-            vim.schedule(function()
-                append_qf_data(data)
-            end)
-        end,
-
-        on_stderr = function(_, data)
-            vim.schedule(function()
-                append_qf_data(data)
-            end)
-        end,
-
-        on_start = function()
-            vim.fn.setqflist({ { text = ("Starting task: %s"):format(task_args) } }, "r")
-        end,
-
-        on_exit = function(_, code)
-            local status = (code == 0) and "Finished" or "Failed"
-            local elapsed = (vim.loop.hrtime() - start_time) / 1e9
-            local elapsed_str = ("%s in %.2fs"):format(status, elapsed)
-            vim.schedule(function()
-                if handle then
-                    handle.message = elapsed_str
-                    handle:finish()
-                end
-                vim.fn.setqflist({ { text = elapsed_str } }, "a")
-                if code ~= 0 and config.open_qf_on_error and not config.open_qf_on_start then
-                    vim.cmd("copen | wincmd p")
-                end
-                if code == 0 and config.close_qf_on_success then
-                    vim.cmd("cclose")
-                end
-                vim.cmd("cbottom")
-                if config.post_run then
-                    config.post_run(code)
-                end
-                async_worker = nil
-            end)
+        detached = vim.fn.has("win32") == 0,
+        enable_recording = false,
+        on_stdout = on_output,
+        on_stderr = on_output,
+        on_exit = function(_, code, signal)
+            vim.schedule(function() finish(code, signal) end)
         end,
     })
 
-    local ok, msg = pcall(function() async_worker:start() end)
+    async_worker = worker
+    local ok, msg = pcall(function() worker.job:start() end)
     if not ok then
         async_worker = nil
+        if handle then handle:finish() end
         util.err("Failed to start job: " .. msg)
-    end
-end
-
-function M.get_task_names()
-    local output, ret = run_just({ "--list" })
-    if ret ~= 0 then
-        util.err(output)
-        return {}
-    end
-    local lines = util.split(output, "\n")
-
-    if lines[1] and util.starts_with(lines[1], "error") then
-        util.err(output)
-        return {}
-    end
-    -- remove Available recipes:
-    table.remove(lines, 1)
-
-    local tasks = {}
-    for _, line in ipairs(lines) do
-        local name = vim.trim(line)
-        if name ~= "" then
-            table.insert(tasks, name)
-        end
-    end
-    return tasks
-end
-
-function M.run_select_task()
-    local tasks = M.get_task_names()
-    if #tasks == 0 then
         return
     end
-    require("just.ui").pick_task(tasks, function(task_name)
-        if not task_name or task_name == "" then
-            util.info("Selection cancelled")
-            return
+    remember(cwd, entry)
+    if handle then vim.defer_fn(tick, 1000) end
+    qf_id = quickfix.start(task_args, cwd)
+    if not workdir then
+        -- Directory hints must not block output or keep a completed job alive indefinitely.
+        local directory_timeout_ms = 1000
+        justfile.read(cwd, function(data)
+            if async_worker ~= worker then return end
+            workdir = cwd
+            if data then workdir = justfile.run_directory(data, args[1], cwd) end
+            if worker.exit then
+                worker.exit()
+            else
+                flush()
+            end
+        end, directory_timeout_ms)
+    end
+end
+
+function M.complete(lead, line, pos)
+    if vim.fn.executable("just") == 0 then return {} end
+    local data = justfile.read(vim.fn.getcwd())
+    if not data then return {} end
+    return arguments.complete(justfile.index(data), lead, line, pos)
+end
+
+local function pick_recipe(data, cwd, buf, replace_target)
+    local items = {}
+    local index = justfile.index(data, items)
+    if #items == 0 then
+        util.info("No public Just recipes")
+        return
+    end
+    local recent = {}
+    for i, entry in ipairs(history[cwd] or {}) do
+        local item = index[entry.args[1]]
+        if item and not recent[item] then
+            recent[item] = { rank = i, values = entry.values }
         end
-        task_name = task_name:match("^(%S+)")
-        local arg_obj = get_task_args(task_name)
-        if arg_obj.fail then return end
-        if not arg_obj.all then
-            util.err("Failed to get all arguments for task")
-            return
+    end
+    table.sort(items, function(a, b)
+        if config.recent_first and (recent[a] or recent[b]) then
+            if not recent[a] then return false end
+            if not recent[b] then return true end
+            return recent[a].rank < recent[b].rank
         end
-        local args = { task_name }
-        vim.list_extend(args, arg_obj.args)
-        task_async_runner(args)
+        return a.name < b.name
+    end)
+    require("just.ui").pick_task(items, function(item)
+        if not item then return end
+        local previous = {}
+        if config.remember_args and recent[item] then
+            previous = recent[item].values or {}
+        end
+        arguments.collect(item.name, item.recipe.parameters, previous, function(args, values)
+            -- The user may have started another task while this picker was open.
+            local replace = replace_target ~= nil and replace_target == async_worker
+            M.run_task({
+                fargs = args, bang = replace, cwd = cwd, buf = buf, values = values,
+                workdir = justfile.directory(item.module, item.recipe, cwd),
+            })
+        end)
+    end, "Just Tasks", function(item, callback)
+        return justfile.preview(cwd, item.name, callback)
     end)
 end
 
-function M.stop_current_task()
-    if async_worker ~= nil then
-        async_worker:shutdown()
-        util.info("Stopped current task.")
-    else
-        util.warn("No running task to stop.")
+function M.run_select_task(opts)
+    opts = opts or {}
+    if async_worker and not opts.bang then
+        report_busy()
+        return
     end
-    async_worker = nil
+    local cwd = vim.fn.getcwd()
+    local buf = vim.api.nvim_get_current_buf()
+    local available = check_just()
+    if not available then return end
+    local replace_target = async_worker
+    justfile.read(cwd, ui_request(cwd, buf, function(data)
+        pick_recipe(data, cwd, buf, replace_target)
+    end))
 end
 
-function M.run_task(args)
-    if args.bang then
-        M.stop_current_task()
+local function stop_worker(restart)
+    local worker = async_worker
+    if not worker then
+        util.warn("No running task to stop.")
+        return
     end
-    task_async_runner(args.fargs)
+    if not worker.stopped and not worker.exit then
+        local job = worker.job
+        -- On Unix the detached job leads its own process group, including recipe shells.
+        local pid = job.pid
+        if job.detached then
+            pid = -pid
+        end
+        local result, err, name = vim.loop.kill(pid, "sigterm")
+        if not result and name ~= "ESRCH" then
+            util.err("Failed to stop task: " .. err)
+            return
+        end
+        worker.stopped = true
+    end
+    worker.restart = restart
+end
+
+function M.stop_current_task()
+    stop_worker()
+end
+
+local function save_buffers(buf)
+    if config.save_before_run == "all" then
+        vim.cmd("silent wall")
+    elseif config.save_before_run == "current" and vim.bo[buf].buftype == "" and vim.bo[buf].modified then
+        vim.api.nvim_buf_call(buf, function() vim.cmd("silent update") end)
+    end
+end
+
+function M.run_task(request)
+    if async_worker and not request.bang then
+        report_busy()
+        return
+    end
+    request.cwd = request.cwd or vim.fn.getcwd()
+    if request.cwd ~= vim.fn.getcwd() then
+        util.warn("Directory changed, run the task again")
+        return
+    end
+    local ok, err = pcall(save_buffers, request.buf or vim.api.nvim_get_current_buf())
+    if not ok then
+        util.err("Cannot save before running: " .. err)
+        return
+    end
+    local available = check_just()
+    if not available then return end
+    if async_worker and request.bang then
+        stop_worker(function() task_async_runner(request) end)
+    else
+        task_async_runner(request)
+    end
+end
+
+function M.run_last_task(args)
+    local entries = history[vim.fn.getcwd()]
+    if not entries then
+        util.warn("No previous task in this directory")
+        return
+    end
+    local last = entries[1]
+    M.run_task({ bang = args.bang, fargs = last.args, values = last.values })
+end
+
+function M.run_history()
+    if async_worker then
+        report_busy()
+        return
+    end
+    local cwd = vim.fn.getcwd()
+    local buf = vim.api.nvim_get_current_buf()
+    local entries = history[cwd]
+    if not entries then
+        util.info("No previous task in this directory")
+        return
+    end
+    local items = {}
+    for _, entry in ipairs(entries) do
+        local label = ("%s    %s    %.2fs"):format(entry.label, entry.status, entry.elapsed)
+        table.insert(items, { label = label, entry = entry })
+    end
+    require("just.ui").pick_task(items, function(item)
+        if not item then return end
+        local entry = item.entry
+        M.run_task({ fargs = entry.args, values = entry.values, cwd = cwd, buf = buf })
+    end, "Just History")
 end
 
 ---@param opts? { path?: string }
@@ -366,6 +410,7 @@ function M.add_task_template(opts)
     f:close()
 
     util.info(string.format("Template justfile created at %s", filename))
+    return filename
 end
 
 return M

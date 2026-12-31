@@ -1,0 +1,170 @@
+local M = {}
+local config = require("just.config").config
+
+function M.args(args)
+    if not config.global_justfile then return args end
+    local path = vim.fn.fnamemodify(config.global_justfile, ":p")
+    return vim.list_extend({ "--global-fallback-justfile", path }, args)
+end
+
+local function command(args)
+    local cmd = M.args(args)
+    table.insert(cmd, 1, "just")
+    return cmd
+end
+
+local function decode(result)
+    if result.code ~= 0 then return nil, vim.trim(result.stderr) end
+    local ok, data = pcall(vim.json.decode, result.stdout, { luanil = { object = true } })
+    if not ok then return nil, "Cannot read Just recipe metadata: " .. data end
+    return data
+end
+
+-- Completion must return immediately to Neovim's command-line callback.
+function M.read(cwd, callback, timeout)
+    local cmd = command({ "--dump", "--dump-format", "json" })
+    local opts = { cwd = cwd, text = true, timeout = timeout }
+    if not callback then
+        return decode(vim.system(cmd, opts):wait())
+    end
+    return vim.system(cmd, opts, vim.schedule_wrap(function(result)
+        callback(decode(result))
+    end))
+end
+
+function M.edit(cwd, callback)
+    -- Just invokes VISUAL with an absolute filename before parsing the file.
+    local echo = vim.fn.exepath("echo")
+    if echo == "" then
+        return M.read(cwd, function(data, err)
+            if not data then return callback(nil, err) end
+            callback(data.source, "Just did not report a justfile path")
+        end)
+    end
+    local opts = { cwd = cwd, text = true, env = { VISUAL = echo } }
+    return vim.system(command({ "--edit" }), opts, vim.schedule_wrap(function(result)
+        if result.code ~= 0 then return callback(nil, vim.trim(result.stderr)) end
+        callback((result.stdout:gsub("\n$", "")))
+    end))
+end
+
+function M.preview(cwd, name, callback)
+    local cmd = command({ "--show", name })
+    return vim.system(cmd, { cwd = cwd, text = true }, vim.schedule_wrap(function(result)
+        local output = result.stdout
+        if result.code ~= 0 then output = result.stderr end
+        callback(vim.split(output:gsub("\n$", ""), "\n", { plain = true }))
+    end))
+end
+
+local function label(item)
+    local text = item.name
+    if item.aliases then
+        table.sort(item.aliases)
+        text = text .. " (" .. table.concat(item.aliases, ", ") .. ")"
+    end
+    local recipe = item.recipe
+    for _, attr in ipairs(recipe.attributes) do
+        if type(attr) == "table" and attr.group then
+            text = text .. " [" .. attr.group .. "]"
+        end
+    end
+    for _, param in ipairs(recipe.parameters) do
+        text = text .. " " .. param.name
+        if type(param.default) == "string" then
+            text = text .. "=" .. vim.inspect(param.default)
+        end
+    end
+    if recipe.doc then text = text .. "  # " .. recipe.doc:gsub("\n", " ") end
+    return text
+end
+
+local function collect(module, prefix, index, items)
+    for name, recipe in pairs(module.recipes) do
+        if not recipe.private then
+            local item = { name = prefix .. name, recipe = recipe, module = module }
+            index[item.name] = item
+            if items then table.insert(items, item) end
+        end
+    end
+    for name, child in pairs(module.modules or {}) do
+        if not child.private and not vim.startswith(name, "_") then
+            collect(child, prefix .. name .. "::", index, items)
+        end
+    end
+    for name, alias in pairs(module.aliases or {}) do
+        local target = index[prefix .. alias.target] or index[alias.target]
+        if target and not vim.startswith(name, "_") and not vim.tbl_contains(alias.attributes, "private") then
+            index[prefix .. name] = target
+            if items then
+                target.aliases = target.aliases or {}
+                table.insert(target.aliases, prefix .. name)
+            end
+        end
+    end
+end
+
+function M.index(data, items)
+    local index = {}
+    collect(data, "", index, items)
+    if items then
+        for _, item in ipairs(items) do item.label = label(item) end
+    end
+    return index
+end
+
+local function join(dir, path)
+    if vim.startswith(path, "/") or path:match("^%a:[/\\]") then return path end
+    return vim.fs.normalize(vim.fs.joinpath(dir, path))
+end
+
+local function base_dir(module, cwd)
+    if not module.source then return cwd end
+    local global = config.global_justfile or vim.env.JUST_GLOBAL_FALLBACK_JUSTFILE
+    if global and vim.fn.fnamemodify(global, ":p") == module.source then
+        -- Global fallback runs at the VCS root, not next to the global file.
+        local markers = { ".git", ".hg", ".svn", ".bzr", "_darcs" }
+        local root = vim.fs.find(markers, { upward = true, path = cwd, stop = vim.env.JUST_CEILING })[1]
+        if root then return vim.fs.dirname(root) end
+        return cwd
+    end
+    return vim.fs.dirname(module.source)
+end
+
+function M.directory(module, recipe, cwd)
+    local settings = module.settings
+    local no_cd = settings.no_cd
+    local subdir
+    if recipe then
+        for _, attr in ipairs(recipe.attributes) do
+            if attr == "no-cd" then no_cd = true end
+            if type(attr) == "table" then
+                subdir = attr["working-directory"] or subdir
+            end
+        end
+    end
+    if no_cd and not subdir then return cwd end
+    local dir = base_dir(module, cwd)
+    if settings.working_directory then dir = join(dir, settings.working_directory) end
+    -- Do not evaluate arbitrary Just expressions in the editor.
+    if type(subdir) == "string" then dir = join(dir, subdir) end
+    return dir
+end
+
+function M.run_directory(data, name, cwd)
+    local module = data
+    name = name or module.first
+    if not name then return M.directory(module, nil, cwd) end
+    local path = vim.split(name, "::", { plain = true })
+    for i = 1, #path - 1 do
+        local child = module.modules[path[i]]
+        if not child then return M.directory(module, nil, cwd) end
+        module = child
+    end
+    local key = path[#path]
+    local alias = module.aliases and module.aliases[key]
+    if alias then key = alias.target end
+    return M.directory(module, module.recipes[key], cwd)
+end
+
+return M
