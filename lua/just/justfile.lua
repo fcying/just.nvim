@@ -151,6 +151,8 @@ end
 
 local function base_dir(module, cwd, invocation)
     if not module.source then return cwd end
+    -- An explicit -f runs beside the file even if it is also the fallback.
+    if invocation and invocation.justfile then return vim.fs.dirname(module.source) end
     local global = config.global_justfile or vim.env.JUST_GLOBAL_FALLBACK_JUSTFILE
     if invocation and invocation.global_fallback then global = invocation.global_fallback end
     if global and join(cwd, vim.fs.normalize(global)) == module.source then

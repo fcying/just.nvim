@@ -388,7 +388,7 @@ local function task_async_runner(request)
         quickfix.finish(qf_id, status, elapsed_str, refresh, origin)
         if config.post_run then
             local ok, err = pcall(config.post_run, code)
-            if not ok then util.err(err) end
+            if not ok then util.warn("post_run failed: " .. tostring(err)) end
         end
         if worker.restart and not exiting then worker.restart() end
     end
@@ -641,31 +641,78 @@ function M.run_history()
     end, "Just History")
 end
 
+local function write_template(filename, stat)
+    local uv = vim.uv
+    local fd, path
+    if stat then
+        -- Complete the replacement before touching the existing justfile.
+        fd, path = uv.fs_mkstemp(filename .. ".XXXXXX")
+    else
+        local err
+        fd, err = uv.fs_open(filename, "wx", tonumber("644", 8))
+        if not fd then return nil, err end
+        path = filename
+    end
+    if not fd then return nil, path end
+    local text = config.justfile_template
+    local bytes, err = uv.fs_write(fd, text, 0)
+    local closed, close_err = uv.fs_close(fd)
+    if bytes ~= #text or not closed then
+        uv.fs_unlink(path)
+        return nil, err or close_err or "incomplete write"
+    end
+    if not stat then return true end
+    local ok, reason = uv.fs_chmod(path, stat.mode % 512)
+    if ok then ok, reason = uv.fs_rename(path, filename) end
+    if not ok then uv.fs_unlink(path) end
+    return ok, reason
+end
+
 ---@param opts? { path?: string }
 function M.add_task_template(opts)
     opts = opts or {}
     local filename = opts.path or (vim.fn.getcwd() .. "/" .. config.justfile_name)
 
-    if vim.fn.filereadable(filename) == 1 then
+    -- bufnr(string) also matches patterns and partial names such as justfile.bak.
+    local path = vim.fn.fnamemodify(filename, ":p")
+    local buf
+    for _, id in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_loaded(id) and vim.api.nvim_buf_get_name(id) == path then
+            buf = id
+            break
+        end
+    end
+    if buf and vim.bo[buf].modified then
+        util.warn("Save or discard unsaved changes before replacing " .. filename)
+        return
+    end
+    local stat = vim.uv.fs_lstat(filename)
+    if stat and stat.type ~= "file" then
+        util.warn("Refusing to overwrite a non-regular file: " .. filename)
+        return
+    end
+    if stat then
+        if vim.fn.filewritable(filename) ~= 1 or (buf and vim.bo[buf].readonly) then
+            util.warn("Cannot overwrite a read-only justfile: " .. filename)
+            return
+        end
         local choice = vim.fn.confirm(
             string.format("A justfile already exists at:\n%s\nOverwrite it?", filename),
             "&Yes\n&No",
             2
         )
-        if choice ~= 1 then
-            util.info("Cancelled creating justfile.")
-            return
-        end
+        if choice ~= 1 then return end
+        vim.cmd("redraw")
     end
 
-    local f, msg = io.open(filename, "w")
-    if not f then
-        util.err(string.format("Failed to create justfile: %s", msg))
+    local written, err = write_template(filename, stat)
+    if not written then
+        util.err("Failed to write justfile: " .. err)
         return
     end
-
-    f:write(config.justfile_template)
-    f:close()
+    if buf then
+        vim.api.nvim_buf_call(buf, function() vim.cmd("silent keepalt keepjumps edit") end)
+    end
 
     util.info(string.format("Template justfile created at %s", filename))
     return filename

@@ -101,6 +101,9 @@ local function test()
     eq({ label = "two words", tag = "dev" }, args.previous(params, { "build", "two words", "--tag=dev" }))
     eq(nil, args.previous(params, { "build", "one", "deploy" }))
     eq(nil, args.previous(params, { "build", "one", "--tag", "dev", "--tag", "prod" }))
+    eq({ label = "--tag" }, args.previous(params, { "build", "--", "--tag" }))
+    eq({ label = "--" }, args.previous({ params[1] }, { "build", "--" }))
+    eq(nil, args.previous(params, { "build", "-xy" }))
     eq({ "debug", "release" }, fn.getcompletion([[Just tools::build two\ words ]], "cmdline"))
     eq({ "release" }, fn.getcompletion([[Just --dry-run --no-deps tools::build two\ words re]], "cmdline"))
     eq({ "release" }, fn.getcompletion("Just --set greet hi tools::build x re", "cmdline"))
@@ -180,6 +183,37 @@ local function test()
     eq({ project .. "/src.c", 9, "first\nsecond\nthird" },
         { api.nvim_buf_get_name(report.bufnr), report.lnum, report.text })
     eq(-1, fn.bufnr(project .. "/sub/src.c"))
+
+    -- Use Just's own parameter metadata, including non-positional options.
+    fn.writefile({
+        "variable := 'computed'",
+        "[arg('tag', long)]",
+        "labels +tag:",
+        "    @echo labels={{tag}}",
+        "[arg('target', long)]",
+        "mixed first=variable second='plain' target:",
+        "    @echo {{first}}-{{second}}-{{target}}",
+        "[arg('confirm', long, value='yes')]",
+        "guard confirm:",
+        "    @echo {{confirm}}",
+        "[arg('mode', long)]",
+        "dash label mode='debug':",
+        "    @echo {{label}}-{{mode}}",
+    }, project .. "/options.just")
+    local recipes = assert(require("just.justfile").read(fn.getcwd(), nil, nil, { sources = { "-f", "../options.just" } })).recipes
+    local function form(name, keys, previous, action)
+        local result
+        fn.feedkeys(keys, "nt")
+        args.collect(name, recipes[name].parameters, previous or {}, function(argv) result = argv end, action)
+        return result
+    end
+    local tags = { "labels", "--tag", "one", "--tag", "two words" }
+    eq(tags, form("labels", [[one "two words"]] .. "\r"))
+    eq(tags, form("labels", "\r", args.previous(recipes.labels.parameters, tags), "edit"))
+    eq({ "mixed", "--target", "host" }, form("mixed", "\rhost\r"))
+    eq(nil, form("guard", "1\r"))
+    eq({ "guard", "--confirm" }, form("guard", "2\r"))
+    eq({ "dash", "--mode", "debug", "--", "--mode" }, form("dash", "--mode\r\r"))
 
     local params = { { name = "args", kind = "plus" } }
     local words = { "words", "two words", "quoted'word", "", [[a\b]], 'a"b' }
@@ -263,6 +297,17 @@ local function test()
     output("hello new name there")
 
     start()
+    local hooks = require("just.config").config
+    local post_run = hooks.post_run
+    hooks.post_run = function(code)
+        post_run(code)
+        if code == 130 then error("interrupted hook") end
+    end
+    run("Just! ok recovered", 130, 0)
+    hooks.post_run = post_run
+    output("hello recovered there")
+
+    start()
     exits = {}
     local cfg = require("just.config").config
     cfg.open_qf_on_start = true
@@ -300,6 +345,17 @@ local function test()
     output("fallback")
     eq(project .. "/sub/imported.just", api.nvim_buf_get_name(0))
 
+    fn.writefile({ "diagnose:", "    @echo 'source.c:1:1: bad'; exit 1" }, tmp .. "/global.just")
+    fn.writefile({ "// explicit" }, tmp .. "/source.c")
+    fn.writefile({ "// fallback" }, fallback .. "/source.c")
+    local function check_diagnostic(command, dir)
+        run(command, 1)
+        local row = assert(vim.tbl_filter(function(q) return q.valid == 1 end, fn.getqflist())[1])
+        eq(dir .. "/source.c", api.nvim_buf_get_name(row.bufnr))
+    end
+    check_diagnostic("Just diagnose", fallback)
+    check_diagnostic("Just -f ../global.just diagnose", tmp)
+
     -- A new local recipe must not inherit the fallback recipe's last answer.
     setup(0)
     setup(10)
@@ -336,6 +392,28 @@ local function test()
     vim.cmd("JustHistory")
     assert(not just.status().running, "history disabled: JustHistory started a task")
     eq(string.byte("1"), fn.getchar(0)) -- No picker consumed the input.
+
+    vim.cmd("edit justfile")
+    api.nvim_buf_set_lines(0, 0, -1, false, { "# unsaved" })
+    vim.cmd("JustCreateTemplate")
+    eq(0, fn.filereadable("justfile"))
+    eq(true, vim.bo.modified)
+    eq("# unsaved", fn.getline(1))
+    vim.cmd("bwipeout!")
+    vim.cmd("edit justfile.bak")
+    api.nvim_buf_set_lines(0, 0, -1, false, { "# unrelated edits" })
+    vim.cmd("JustCreateTemplate")
+    eq(1, fn.filereadable("justfile"))
+    eq(true, vim.bo.modified)
+    eq("# unrelated edits", fn.getline(1))
+    vim.cmd("bwipeout!")
+    vim.cmd("edit justfile")
+    local template = settings.justfile_template
+    settings.justfile_template = "updated:\n    @echo updated\n"
+    -- Non-interactive confirmation must never authorize an overwrite.
+    vim.cmd("JustCreateTemplate")
+    eq(template, table.concat(fn.readfile("justfile", "b"), "\n"))
+    eq(false, vim.bo.modified)
 end
 
 local ok, err = xpcall(test, debug.traceback)

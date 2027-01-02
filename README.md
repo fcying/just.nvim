@@ -62,7 +62,7 @@ build:
 |`:JustEdit [recipe]`|Open the project justfile, or jump to a public recipe by name, alias or module path (`:JustEdit tools::build`), including recipes in imported files.|
 |`:JustLast[!]`|Repeat the last started task in the current working directory with its original arguments, including expanded file paths. History lasts for this Neovim session.|
 |`:JustStop[!]`|Request termination, or force termination with `!`. Both cancel a queued restart.|
-|JustCreateTemplate|Create template justfile from `justfile_template`.|
+|`:JustCreateTemplate`|Create a justfile from `justfile_template`. Confirmed replacements refresh the open buffer. Unsaved, read-only and non-regular targets are not overwritten.|
 
 Only one task runs at a time. `:Just! build`, `:JustLast!` and a confirmed `:JustSelect!` first request termination, then force it after one second if necessary. A failed save cancels the new run. Stopped tasks report code 130 to `post_run`. On Unix, signals target the recipe's process group. Exiting Neovim terminates outstanding jobs without starting queued tasks.
 
@@ -124,7 +124,7 @@ return ""
 
 - With a Just version that reports argument metadata, simple alternatives like `[arg("mode", pattern="debug|release", help="Build mode")]` become a choice menu.
 - The default choice is labeled and comes first unless a remembered choice takes priority. Empty required arguments and invalid digit-only inputs (`[0-9]+` or `\d+`) prompt again. Just validates other regular expressions.
-- Other values use `vim.ui.input`. Literal defaults are editable. Leave a computed default blank to let Just supply the remaining positional defaults.
+- Other values use `vim.ui.input`. Literal defaults are editable. Leave a computed default blank to let Just supply the remaining positional defaults. Later named options still prompt. Declining a required flag cancels the run.
 - `file`, `filename`, `filepath` and `path` offer file completion; `dir` and `directory` offer directory completion. Use Tab in `:Just` or a completion-aware input UI. Completion starts in Neovim's working directory.
 - In `*args` and `+args` prompts only, spaces separate arguments. Use single or double quotes, or escape a space with `\`. For example, `-v --filter "hello world"` passes three arguments. `""` passes one empty argument. A blank `*args` prompt omits the arguments; `+args` requires a value. No shell expansion is performed by the picker.
 - Parameters named `FILEPATH`, `FILENAME`, `FILEDIR`, `FILEEXT`, `FILENOEXT`, `RELPATH`, `RELDIR`, `CWD`, `TIME`, `DATE`, `USDATE`, `USERNAME`, `OS` or `PCNAME` expand automatically.

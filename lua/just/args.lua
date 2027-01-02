@@ -107,8 +107,7 @@ local function argument_at(params, words, previous, recipe_index)
         if pending then
             param, value = pending, word
             pending = nil
-        elseif word == "--" then
-            if previous then return nil, false end
+        elseif word == "--" and next(options) then
             options = {}
         elseif opt then
             if flag(opt) then
@@ -118,6 +117,9 @@ local function argument_at(params, words, previous, recipe_index)
             end
         elseif options[key] then
             param = options[key]
+        elseif next(options) and word:match("^%-.") then
+            -- A short-option cluster cannot safely be edited as a positional value.
+            return nil, false
         else
             param, value = positionals[index], word
             if not param then return nil, false end
@@ -195,16 +197,31 @@ end
 
 function M.collect(name, parameters, previous, done, action)
     local args, values = { name }, {}
-    -- Resolve buffer-dependent keywords before an input window takes focus.
     local expanded = {}
-    if action ~= "edit" then
-        for _, param in ipairs(parameters) do
-            expanded[param.name] = keyword(param.name)
+    local has_options, omit_positionals = false, false
+    for _, param in ipairs(parameters) do
+        if param.long or param.short then has_options = true end
+        -- Resolve buffer-dependent keywords before an input window takes focus.
+        if action ~= "edit" then expanded[param.name] = keyword(param.name) end
+    end
+
+    -- Keep dash-leading positionals behind the recipe's option terminator.
+    -- Just treats "--" as a literal argument when a recipe has no options.
+    local tail
+    local function add_value(option, value)
+        if option then
+            table.insert(args, option)
+            table.insert(args, value)
+        else
+            if has_options and not tail and value:match("^%-.") then tail = { "--" } end
+            table.insert(tail or args, value)
         end
     end
+
     local function next_arg(index, retry, input)
         local param = parameters[index]
         if not param then
+            if tail then vim.list_extend(args, tail) end
             done(args, values)
             return
         end
@@ -214,8 +231,9 @@ function M.collect(name, parameters, previous, done, action)
         elseif param.short then
             option = "-" .. param.short
         end
-        -- Omit optional arguments entirely so Just evaluates dynamic defaults.
-        if action == "defaults" and (param.default ~= nil or param.kind == "star") then
+        -- Omitting a computed positional default still allows later named options.
+        local optional = param.default ~= nil or param.flag or (param.kind == "star" and (param.min or 0) == 0)
+        if (omit_positionals and not option) or (action == "defaults" and optional) then
             next_arg(index + 1)
             return
         end
@@ -226,10 +244,11 @@ function M.collect(name, parameters, previous, done, action)
         local pattern = pattern_for(param)
         if param.help then prompt = prompt .. " (" .. param.help .. ")" end
         if option and flag(param) then
+            if not optional then prompt = prompt .. " [required, No cancels]" end
             local flags = { "No", "Yes" }
             if remembered == "Yes" then flags = { "Yes", "No" } end
             vim.ui.select(flags, { prompt = prompt }, function(choice)
-                if not choice then return end
+                if not choice or (choice == "No" and not optional) then return end
                 values[param.name] = choice
                 if choice == "Yes" then table.insert(args, option) end
                 next_arg(index + 1)
@@ -245,21 +264,18 @@ function M.collect(name, parameters, previous, done, action)
                     next_arg(index, err, value)
                     return
                 end
-                if #words == 0 and param.kind == "plus" and param.default == nil then
+                if #words == 0 and not optional then
                     next_arg(index, "at least one value required")
                     return
                 end
                 values[param.name] = value
-                vim.list_extend(args, words)
+                for _, word in ipairs(words) do add_value(option, word) end
                 next_arg(index + 1)
                 return
             end
             if value == "" and type(param.default) == "table" then
-                if option then
-                    next_arg(index + 1)
-                else
-                    done(args, values)
-                end
+                if not option then omit_positionals = true end
+                next_arg(index + 1)
                 return
             end
             if value == "" and param.default == nil then
@@ -271,8 +287,7 @@ function M.collect(name, parameters, previous, done, action)
                 return
             end
             values[param.name] = value
-            if option then table.insert(args, option) end
-            table.insert(args, value)
+            add_value(option, value)
             next_arg(index + 1)
         end
 
